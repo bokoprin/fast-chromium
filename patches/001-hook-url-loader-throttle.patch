@@ -1,0 +1,38 @@
+--- a/chrome/renderer/url_loader_throttle_provider_impl.cc
++++ b/chrome/renderer/url_loader_throttle_provider_impl.cc
+@@ -1,4 +1,11 @@
++// Fast-Chromium v0.4.0: Renderer-side hook cancels subresource ad requests
++// BEFORE a single Mojo IPC message is serialized to Browser/Network Service.
++// Shares the exact same physical RAM pages via mmap(MAP_SHARED) of filters.bin.
++#include "components/fast_adblock/adblock_url_loader_throttle.h"
++
++// Inside URLLoaderThrottleProviderImpl::CreateThrottles(...), before `return throttles;`:
++  throttles.emplace_back(std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(
++      request.site_for_cookies.RepresentativeUrl()));
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -1,4 +1,5 @@
+ // Add this include near the top of chrome_content_browser_client.cc:
++#include "components/fast_adblock/adblock_url_loader_throttle.h"
+ 
+ // Inside ChromeContentBrowserClient::CreateURLLoaderThrottles(...),
+ // right before `return result;`:
+@@ -10,4 +11,8 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+     const base::RepeatingCallback<content::WebContents*()>& wc_getter,
+     content::NavigationUIData* navigation_ui_data,
+     content::FrameTreeNodeId frame_tree_node_id) {
++  // Fast-Chromium: Browser-side safety net for navigations & worker requests.
++  GURL initiator = request.request_initiator.has_value()
++                       ? request.request_initiator->GetURL()
++                       : request.site_for_cookies.RepresentativeUrl();
++  result.push_back(std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(initiator));
+   return result;
+ }
+--- a/chrome/browser/ui/tab_helpers.cc
++++ b/chrome/browser/ui/tab_helpers.cc
+@@ -1,4 +1,5 @@
+ // Add this include near the top of chrome/browser/ui/tab_helpers.cc:
++#include "components/fast_adblock/adblock_cosmetic_helper.h"
+ 
+ // Inside TabHelpers::AttachTabHelpers(WebContents* web_contents):
++  fast_adblock::AdblockCosmeticHelper::CreateForWebContents(web_contents);

@@ -1,0 +1,103 @@
+# ==============================================================================
+# Fast-Chromium Merciless Extreme GN Build Configuration (v0.3.0)
+# Target: Ubuntu 24.04 LTS (Wayland) / Core i9-14900KF / RTX 4080 / 64 GiB RAM
+# Policy: Keep Extensions enabled; strip Google/AI/telemetry/unused subsystems
+#         to the metal; maximize V8/LTO/PGO/ICF/Snapshot/Wayland/VA-API.
+# ==============================================================================
+
+# --- Core Release, ThinLTO, PGO & Binary Cache Density ---
+is_official_build = true
+is_debug = false
+is_component_build = false
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+use_thin_lto = true
+thin_lto_enable_optimizations = true
+use_icf = true
+
+# Profile-Guided Optimization (set to 0 for quick smoke-test, 2 for max speed)
+chrome_pgo_phase = 2
+
+# Uncomment for LLVM BOLT post-link optimization (scripts/bolt_optimize.sh):
+# ldflags = [ "-Wl,--emit-relocs" ]
+
+is_clang = true
+use_lld = true
+
+# --- V8 Extreme Speed & Memory Density ---
+v8_enable_pointer_compression = true
+v8_enable_short_builtin_calls = true
+use_v8_context_snapshot = true
+v8_enable_sparkplug = true
+v8_enable_maglev = true
+v8_enable_turbofan = true
+
+# --- Extensions (EXPLICITLY ENABLED) ---
+enable_extensions = true
+enable_extension_assets = true
+
+# --- Linux / Wayland / NVIDIA Hardware Acceleration ---
+use_ozone = true
+ozone_platform_wayland = true
+ozone_platform_x11 = true
+ozone_platform = "wayland"
+use_vaapi = true
+use_pulseaudio = true
+
+# H.264 / AAC / MP4 hardware playback
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# --- Merciless Bloat, AI, Telemetry & Google Service Stripping ---
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+use_official_google_api_keys = false
+is_chrome_branded = false
+disable_fieldtrial_testing_config = true
+
+# Telemetry & Safe Browsing
+safe_browsing_mode = 0
+enable_reporting = false
+enable_background_mode = false
+enable_hangout_services_extension = false
+
+# On-device AI / ML / Lens / Compose / Speech bloat
+enable_optimization_guide = false
+enable_screen_ai_service = false
+enable_lens_desktop = false
+enable_compose = false
+enable_speech_service = false
+
+# Legacy & unused heavy subsystems
+enable_nacl = false
+enable_remoting = false
+enable_vr = false
+enable_mdns = false
+enable_service_discovery = false
+enable_click_to_call = false
+enable_sharing_hub = false
+enable_reading_list = false
+enable_supervised_users = false
+enable_paint_preview = false
+enable_offline_pages = false
+enable_dice_support = false
+enable_bound_session_credentials = false
+enable_webui_tab_strip = false
+enable_downgrade_processing = false
+enable_linux_installer = false
+enable_pdf_xfa = false
+enable_iterator_debugging = false
+exclude_unwind_tables = true
+
+# Optional trims (flip to true if needed)
+enable_print_preview = false
+enable_widevine = false
+enable_pdf = true
+
+# --- Build Ergonomics ---
+use_siso = false
+treat_warnings_as_errors = false

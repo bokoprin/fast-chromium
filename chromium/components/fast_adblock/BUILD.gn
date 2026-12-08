@@ -1,0 +1,29 @@
+# Copyright 2026 Fast-Chromium Project.
+# GN build definition for the native Rust-backed adblock component.
+
+source_set("fast_adblock") {
+  sources = [
+    "adblock_cosmetic_helper.cc",
+    "adblock_cosmetic_helper.h",
+    "adblock_engine.cc",
+    "adblock_engine.h",
+    "adblock_url_loader_throttle.cc",
+    "adblock_url_loader_throttle.h",
+    "include/fast_adblock_ffi.h",
+  ]
+
+  include_dirs = [ "include" ]
+
+  deps = [
+    "//base",
+    "//content/public/browser",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//third_party/blink/public/common",
+    "//url",
+  ]
+
+  # Pre-built release staticlib compiled by scripts/build_chromium.sh via Cargo.
+  libs = [ rebase_path("lib/libfast_adblock.a", root_build_dir) ]
+}

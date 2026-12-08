@@ -1,0 +1,20 @@
+[package]
+name = "fast_adblock"
+version = "0.4.0"
+edition = "2021"
+description = "AVX2-accelerated, mmap-shared, zero-allocation, lock-free native adblock engine for Fast-Chromium"
+
+[lib]
+name = "fast_adblock"
+crate-type = ["staticlib", "rlib"]
+
+[[bin]]
+name = "fast_adblock_compiler"
+path = "src/bin/fast_adblock_compiler.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
