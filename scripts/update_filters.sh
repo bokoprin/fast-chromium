@@ -24,12 +24,20 @@ curl -fsSL --retry 3 "https://280blocker.net/files/280blocker_adblock.txt" \
 COMPILER="$ROOT_DIR/rust/fast_adblock/target/release/fast_adblock_compiler"
 if [[ ! -x "$COMPILER" ]] && command -v cargo >/dev/null 2>&1; then
   echo "[Fast-Chromium] Building fast_adblock_compiler..."
-  (cd "$ROOT_DIR/rust/fast_adblock" && RUSTFLAGS="-C target-cpu=native" cargo build --release --bin fast_adblock_compiler)
+  CARGO_TARGET_DIR="$ROOT_DIR/rust/fast_adblock/target" RUSTFLAGS="-C target-cpu=native" \
+    cargo build --locked --release --bin fast_adblock_compiler \
+      --manifest-path "$ROOT_DIR/rust/fast_adblock/Cargo.toml"
 fi
 
-if [[ -x "$COMPILER" ]]; then
-  "$COMPILER" "$BIN_OUT" "$FILTER_DIR"/*.txt
+if [[ ! -x "$COMPILER" ]]; then
+  echo "[ERROR] Filter compiler unavailable. Install Cargo and rerun." >&2
+  exit 1
 fi
 
-ls -lh "$FILTER_DIR" "$BIN_OUT" 2>/dev/null || ls -lh "$FILTER_DIR"
+BIN_TMP="$(mktemp "$BIN_OUT.XXXXXX")"
+trap 'rm -f -- "$BIN_TMP"' EXIT
+"$COMPILER" "$BIN_TMP" "$FILTER_DIR"/*.txt
+mv -f -- "$BIN_TMP" "$BIN_OUT"
+
+ls -lh "$FILTER_DIR" "$BIN_OUT"
 echo "[Fast-Chromium] Filter update & mmap binary compilation complete."

@@ -11,13 +11,14 @@ if [[ -z "$CHROMIUM_SRC" || ! -d "$CHROMIUM_SRC/chrome" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+CHROMIUM_SRC="$(cd "$CHROMIUM_SRC" && pwd)"
 OUT_DIR="$CHROMIUM_SRC/out/$OUT_NAME"
 
-# 1. Ensure filter lists exist
-"$ROOT_DIR/scripts/update_filters.sh"
-
-# 2. Build Rust staticlib & apply Chromium hooks
+# 1. Build Rust staticlib and filter compiler, then apply Chromium hooks
 "$ROOT_DIR/scripts/apply_patches.sh" "$CHROMIUM_SRC"
+
+# 2. Build a filter snapshot using the current compiler
+"$ROOT_DIR/scripts/update_filters.sh"
 
 # 3. Prepare GN build directory
 mkdir -p "$OUT_DIR"
@@ -28,15 +29,18 @@ fi
 
 # 4. Generate Ninja files and build chrome
 cd "$CHROMIUM_SRC"
-gn gen "$OUT_DIR"
+gn gen "$OUT_DIR" --fail-on-unused-args
 
-# Core i9-14900KF (32 threads) + 64 GiB RAM: autoninja auto-tunes concurrency
+NINJA_ARGS=()
+if [[ -n "${FAST_CHROMIUM_JOBS:-}" ]]; then
+  NINJA_ARGS+=(-j "$FAST_CHROMIUM_JOBS")
+fi
 echo "[Fast-Chromium] Starting autoninja build..."
-autoninja -C "$OUT_DIR" chrome
+autoninja -C "$OUT_DIR" "${NINJA_ARGS[@]}" chrome
 
 echo ""
 echo "============================================================"
 echo "Build complete: $OUT_DIR/chrome"
 echo "Run on Wayland + GPU acceleration:"
-echo "  $OUT_DIR/chrome --ozone-platform=wayland --enable-features=VaapiVideoDecodeLinuxGL --disable-features=MediaRouter"
+echo "  $ROOT_DIR/scripts/launch_fast_chromium.sh $OUT_DIR/chrome"
 echo "============================================================"

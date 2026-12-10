@@ -2,6 +2,7 @@
 #define COMPONENTS_FAST_ADBLOCK_ADBLOCK_ENGINE_H_
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,7 +49,7 @@ class AdblockEngine {
 
   void LoadFiltersFromConfigDir();
 
-  FastAdblockHandle* handle_ = nullptr;
+  std::unique_ptr<FastAdblockHandle, void (*)(FastAdblockHandle*)> handle_;
 };
 
 }  // namespace fast_adblock

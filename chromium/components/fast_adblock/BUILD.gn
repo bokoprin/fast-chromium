@@ -3,8 +3,6 @@
 
 source_set("fast_adblock") {
   sources = [
-    "adblock_cosmetic_helper.cc",
-    "adblock_cosmetic_helper.h",
     "adblock_engine.cc",
     "adblock_engine.h",
     "adblock_url_loader_throttle.cc",
@@ -16,7 +14,6 @@ source_set("fast_adblock") {
 
   deps = [
     "//base",
-    "//content/public/browser",
     "//net",
     "//services/network/public/cpp",
     "//services/network/public/mojom",
@@ -26,4 +23,18 @@ source_set("fast_adblock") {
 
   # Pre-built release staticlib compiled by scripts/build_chromium.sh via Cargo.
   libs = [ rebase_path("lib/libfast_adblock.a", root_build_dir) ]
+}
+
+source_set("cosmetic") {
+  sources = [
+    "adblock_cosmetic_helper.cc",
+    "adblock_cosmetic_helper.h",
+  ]
+  deps = [
+    ":fast_adblock",
+    "//base",
+    "//content/public/browser",
+    "//content/public/common",
+    "//url",
+  ]
 }

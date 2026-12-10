@@ -1,0 +1,22 @@
+# Fast-Chromium Turbo Mode JS Allowlist
+# One domain per line (matches exact domain and all subdomains).
+# localhost / 127.0.0.1 / [::1] are always allowed automatically.
+# Note: Adblock rules STILL run on these domains!
+
+# Developer & AI tools
+github.com
+gitlab.com
+gemini.google.com
+chatgpt.com
+claude.ai
+huggingface.co
+
+# Core interactive web apps
+google.com
+youtube.com
+x.com
+twitter.com
+discord.com
+slack.com
+notion.so
+amazon.co.jp

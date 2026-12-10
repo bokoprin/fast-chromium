@@ -62,18 +62,14 @@ AdblockEngine* AdblockEngine::GetInstance() {
   return instance.get();
 }
 
-AdblockEngine::AdblockEngine() : handle_(fast_adblock_init()) {
+AdblockEngine::AdblockEngine()
+    : handle_(fast_adblock_init(), fast_adblock_destroy) {
   LoadFiltersFromConfigDir();
   // Compile flat lookup tables and freeze into lock-free AtomicPtr snapshot.
-  fast_adblock_freeze(handle_);
+  fast_adblock_freeze(handle_.get());
 }
 
-AdblockEngine::~AdblockEngine() {
-  if (handle_) {
-    fast_adblock_destroy(handle_);
-    handle_ = nullptr;
-  }
-}
+AdblockEngine::~AdblockEngine() = default;
 
 void AdblockEngine::LoadFiltersFromConfigDir() {
   if (!handle_) {
@@ -85,12 +81,27 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
     return;
   }
 
+  // Turbo Mode: default-deny JS, Web Fonts, Pings, and 3rd-party iframes
+  // outside ~/.config/fast-chromium/allow_js.txt when FAST_CHROMIUM_TURBO=1.
+  if (const char* turbo = std::getenv("FAST_CHROMIUM_TURBO");
+      turbo && std::string_view(turbo) == "1") {
+    fast_adblock_set_turbo_mode(handle_.get(), FAST_ADBLOCK_TURBO_ALL);
+    std::filesystem::path allow_path = root / "allow_js.txt";
+    if (std::filesystem::is_regular_file(allow_path, ec)) {
+      int64_t allowed = fast_adblock_load_js_allowlist_file(
+          handle_.get(), allow_path.string().c_str());
+      LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (allowlisted " << allowed
+                << " JS domains from " << allow_path.string() << ")";
+    } else {
+      LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (strict: only localhost JS allowed)";
+    }
+  }
+
   // Fast path: zero-copy POSIX mmap(MAP_SHARED) of pre-compiled filters.bin.
-  // Shared across Browser and all Renderer processes via kernel page cache!
   std::filesystem::path bin_path = root / "filters.bin";
   if (std::filesystem::is_regular_file(bin_path, ec)) {
     const std::string bin_str = bin_path.string();
-    int64_t mapped = fast_adblock_load_mmap(handle_, bin_str.c_str());
+    int64_t mapped = fast_adblock_load_mmap(handle_.get(), bin_str.c_str());
     if (mapped > 0) {
       LOG(INFO) << "[FastAdblock] mmap-loaded " << mapped
                 << " rules (MAP_SHARED) from " << bin_str;
@@ -112,7 +123,7 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
       continue;
     }
     const std::string path_str = entry.path().string();
-    int64_t count = fast_adblock_load_filter_file(handle_, path_str.c_str());
+    int64_t count = fast_adblock_load_filter_file(handle_.get(), path_str.c_str());
     if (count > 0) {
       total_loaded += count;
     }
@@ -135,9 +146,10 @@ bool AdblockEngine::ShouldBlock(
     return false;
   }
 
-  const std::string& url_spec = url.spec();
-  const std::string& src_spec = source_url.is_valid() ? source_url.spec() : "";
-  return fast_adblock_should_block(handle_, url_spec.data(), url_spec.size(),
+  const std::string_view url_spec = url.spec();
+  const std::string_view src_spec =
+      source_url.is_valid() ? std::string_view(source_url.spec()) : std::string_view();
+  return fast_adblock_should_block(handle_.get(), url_spec.data(), url_spec.size(),
                                    src_spec.data(), src_spec.size(),
                                    ToFfiResourceType(destination));
 }
@@ -149,7 +161,7 @@ std::optional<std::string> AdblockEngine::GetCosmeticCss(
     return std::nullopt;
   }
   size_t out_len = 0;
-  char* raw = fast_adblock_cosmetic_css(handle_, host.data(), host.size(),
+  char* raw = fast_adblock_cosmetic_css(handle_.get(), host.data(), host.size(),
                                         include_generic, &out_len);
   if (!raw) {
     return std::nullopt;
@@ -162,7 +174,7 @@ std::optional<std::string> AdblockEngine::GetCosmeticCss(
 EngineStats AdblockEngine::GetStats() const {
   EngineStats stats;
   if (handle_) {
-    fast_adblock_stats(handle_, &stats.checked, &stats.blocked,
+    fast_adblock_stats(handle_.get(), &stats.checked, &stats.blocked,
                        &stats.rule_count);
   }
   return stats;

@@ -1,7 +1,7 @@
 /// Zero-copy POSIX `mmap(MAP_SHARED, PROT_READ)` binary snapshot format (`filters.bin`).
 /// Allows all Chromium Renderer processes + Browser process to share the exact same
-/// physical RAM pages for the compiled pure-domain Bloom filter and flat hash table,
-/// cutting startup filter load time down to <0.1ms for pure-domain tables.
+/// physical RAM pages for the compiled pure-domain Bloom filter, flat hash table,
+/// and secondary rule Bloom filters — enabling <0.05ms cold startup with lazy extra parsing.
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -11,9 +11,24 @@ use std::slice;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 
-const MAGIC: &[u8; 8] = b"FADB0004";
-const BLOOM_WORDS: usize = 2048; // 16 KiB
-const HEADER_SIZE: usize = 64;   // 64-byte cache-line aligned header
+const MAGIC: &[u8; 8] = b"FADB0007";
+pub const PURE_BLOOM_WORDS: usize = 4096; // 32 KiB
+pub const PATH_BLOOM_WORDS: usize = 2048; // 16 KiB
+pub const SMALL_BLOOM_WORDS: usize = 512; // 4 KiB
+const HEADER_SIZE: usize = 64;            // 64-byte cache-line aligned header
+
+const PURE_BLOOM_OFF: usize = HEADER_SIZE;
+const PATH_BLOOM_OFF: usize = PURE_BLOOM_OFF + PURE_BLOOM_WORDS * 8;
+const DOMAIN_BLOOM_OFF: usize = PATH_BLOOM_OFF + PATH_BLOOM_WORDS * 8;
+const ANY_BLOOM_OFF: usize = DOMAIN_BLOOM_OFF + SMALL_BLOOM_WORDS * 8;
+const SLOTS_OFF: usize = ANY_BLOOM_OFF + SMALL_BLOOM_WORDS * 8;
+
+pub const FLAG_HAS_DOMAIN_RULES: u64 = 1 << 0;
+pub const FLAG_HAS_PATH_TOKENS: u64 = 1 << 1;
+pub const FLAG_HAS_ANY_TOKENS: u64 = 1 << 2;
+pub const FLAG_HAS_FALLBACK: u64 = 1 << 3;
+pub const FLAG_HAS_EXCEPTIONS: u64 = 1 << 4;
+pub const FLAG_HAS_COSMETICS: u64 = 1 << 5;
 
 #[cfg(unix)]
 extern "C" {
@@ -33,20 +48,13 @@ const PROT_READ: std::os::raw::c_int = 1;
 #[cfg(unix)]
 const MAP_SHARED: std::os::raw::c_int = 1;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct MmapDomainSlot {
-    pub fxhash: u64,
-    pub fnv32: u32,
-    pub _pad: u32,
-}
-
 pub struct MmapSnapshot {
     ptr: *const u8,
     len: usize,
     pure_slot_count: usize,
     pure_mask: usize,
     pub total_rule_count: u64,
+    pub extra_flags: u64,
     extra_text_offset: usize,
     extra_text_len: usize,
 }
@@ -66,17 +74,22 @@ impl Drop for MmapSnapshot {
 }
 
 impl MmapSnapshot {
+    #[allow(clippy::too_many_arguments)]
     pub fn write_to_file(
         path: &Path,
-        bloom_words: &[u64; BLOOM_WORDS],
-        pure_slots: &[(u64, u32)],
+        pure_bloom: &[u64; PURE_BLOOM_WORDS],
+        path_bloom: &[u64; PATH_BLOOM_WORDS],
+        domain_bloom: &[u64; SMALL_BLOOM_WORDS],
+        any_bloom: &[u64; SMALL_BLOOM_WORDS],
+        pure_slots: &[u64],
         total_rule_count: u64,
+        extra_flags: u64,
         extra_rules_text: &str,
     ) -> io::Result<()> {
         let mut f = File::create(path)?;
         let slot_count = pure_slots.len() as u64;
         let extra_bytes = extra_rules_text.as_bytes();
-        let extra_offset = (HEADER_SIZE + BLOOM_WORDS * 8 + pure_slots.len() * 16) as u64;
+        let extra_offset = (SLOTS_OFF + pure_slots.len() * 8) as u64;
 
         let mut header = [0u8; HEADER_SIZE];
         header[0..8].copy_from_slice(MAGIC);
@@ -84,21 +97,30 @@ impl MmapSnapshot {
         header[16..24].copy_from_slice(&total_rule_count.to_le_bytes());
         header[24..32].copy_from_slice(&extra_offset.to_le_bytes());
         header[32..40].copy_from_slice(&(extra_bytes.len() as u64).to_le_bytes());
+        header[40..48].copy_from_slice(&extra_flags.to_le_bytes());
         f.write_all(&header)?;
 
-        let bloom_bytes = unsafe {
-            slice::from_raw_parts(bloom_words.as_ptr() as *const u8, BLOOM_WORDS * 8)
-        };
-        f.write_all(bloom_bytes)?;
-
-        for &(h, fp) in pure_slots {
-            let slot = MmapDomainSlot {
-                fxhash: h,
-                fnv32: fp,
-                _pad: 0,
-            };
-            let sb = unsafe { slice::from_raw_parts(&slot as *const _ as *const u8, 16) };
-            f.write_all(sb)?;
+        unsafe {
+            f.write_all(slice::from_raw_parts(
+                pure_bloom.as_ptr() as *const u8,
+                PURE_BLOOM_WORDS * 8,
+            ))?;
+            f.write_all(slice::from_raw_parts(
+                path_bloom.as_ptr() as *const u8,
+                PATH_BLOOM_WORDS * 8,
+            ))?;
+            f.write_all(slice::from_raw_parts(
+                domain_bloom.as_ptr() as *const u8,
+                SMALL_BLOOM_WORDS * 8,
+            ))?;
+            f.write_all(slice::from_raw_parts(
+                any_bloom.as_ptr() as *const u8,
+                SMALL_BLOOM_WORDS * 8,
+            ))?;
+            f.write_all(slice::from_raw_parts(
+                pure_slots.as_ptr() as *const u8,
+                pure_slots.len() * 8,
+            ))?;
         }
 
         f.write_all(extra_bytes)?;
@@ -110,7 +132,7 @@ impl MmapSnapshot {
     pub fn open_mmap(path: &str) -> io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len() as usize;
-        if len < HEADER_SIZE + BLOOM_WORDS * 8 {
+        if len < SLOTS_OFF {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "snapshot file too small",
@@ -135,6 +157,7 @@ impl MmapSnapshot {
             let total_rule_count = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
             let extra_text_offset = u64::from_le_bytes(hdr[24..32].try_into().unwrap()) as usize;
             let extra_text_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap()) as usize;
+            let extra_flags = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
 
             let expected_end = extra_text_offset.saturating_add(extra_text_len);
             if expected_end > len || (pure_slot_count > 0 && !pure_slot_count.is_power_of_two()) {
@@ -151,10 +174,36 @@ impl MmapSnapshot {
                 pure_slot_count,
                 pure_mask: pure_slot_count.saturating_sub(1),
                 total_rule_count,
+                extra_flags,
                 extra_text_offset,
                 extra_text_len,
             })
         }
+    }
+
+    #[inline(always)]
+    pub fn has_domain_rules(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_DOMAIN_RULES) != 0
+    }
+    #[inline(always)]
+    pub fn has_path_tokens(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_PATH_TOKENS) != 0
+    }
+    #[inline(always)]
+    pub fn has_any_tokens(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_ANY_TOKENS) != 0
+    }
+    #[inline(always)]
+    pub fn has_fallback(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_FALLBACK) != 0
+    }
+    #[inline(always)]
+    pub fn has_exceptions(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_EXCEPTIONS) != 0
+    }
+    #[inline(always)]
+    pub fn has_cosmetics(&self) -> bool {
+        (self.extra_flags & FLAG_HAS_COSMETICS) != 0
     }
 
     #[inline(always)]
@@ -163,7 +212,20 @@ impl MmapSnapshot {
             return false;
         }
         unsafe {
-            let bloom = self.ptr.add(HEADER_SIZE) as *const u64;
+            let bloom = self.ptr.add(PURE_BLOOM_OFF) as *const u64;
+            let word_idx = (h as usize) & 4095;
+            let b1 = ((h >> 12) as u32) & 63;
+            let b2 = ((h >> 18) as u32) & 63;
+            let b3 = ((h >> 24) as u32) & 63;
+            let mask = (1u64 << b1) | (1u64 << b2) | (1u64 << b3);
+            (*bloom.add(word_idx) & mask) == mask
+        }
+    }
+
+    #[inline(always)]
+    pub fn might_contain_path_token(&self, h: u64) -> bool {
+        unsafe {
+            let bloom = self.ptr.add(PATH_BLOOM_OFF) as *const u64;
             let word_idx = (h as usize) & 2047;
             let b1 = ((h >> 11) as u32) & 63;
             let b2 = ((h >> 17) as u32) & 63;
@@ -174,19 +236,45 @@ impl MmapSnapshot {
     }
 
     #[inline(always)]
-    pub fn contains_pure_domain_exact(&self, mut h: u64, fp: u32) -> bool {
+    pub fn might_contain_domain_rule(&self, h: u64) -> bool {
+        unsafe {
+            let bloom = self.ptr.add(DOMAIN_BLOOM_OFF) as *const u64;
+            let word_idx = (h as usize) & 511;
+            let b1 = ((h >> 9) as u32) & 63;
+            let b2 = ((h >> 15) as u32) & 63;
+            let b3 = ((h >> 21) as u32) & 63;
+            let mask = (1u64 << b1) | (1u64 << b2) | (1u64 << b3);
+            (*bloom.add(word_idx) & mask) == mask
+        }
+    }
+
+    #[inline(always)]
+    pub fn might_contain_any_token(&self, h: u64) -> bool {
+        unsafe {
+            let bloom = self.ptr.add(ANY_BLOOM_OFF) as *const u64;
+            let word_idx = (h as usize) & 511;
+            let b1 = ((h >> 9) as u32) & 63;
+            let b2 = ((h >> 15) as u32) & 63;
+            let b3 = ((h >> 21) as u32) & 63;
+            let mask = (1u64 << b1) | (1u64 << b2) | (1u64 << b3);
+            (*bloom.add(word_idx) & mask) == mask
+        }
+    }
+
+    #[inline(always)]
+    pub fn contains_pure_domain_exact(&self, mut h: u64) -> bool {
         unsafe {
             if h == 0 {
                 h = 1;
             }
-            let slots = self.ptr.add(HEADER_SIZE + BLOOM_WORDS * 8) as *const MmapDomainSlot;
+            let slots = self.ptr.add(SLOTS_OFF) as *const u64;
             let mut idx = (h as usize) & self.pure_mask;
             loop {
                 let s = *slots.add(idx);
-                if s.fxhash == 0 {
+                if s == 0 {
                     return false;
                 }
-                if s.fxhash == h && s.fnv32 == fp {
+                if s == h {
                     return true;
                 }
                 idx = (idx + 1) & self.pure_mask;

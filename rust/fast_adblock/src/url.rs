@@ -5,6 +5,30 @@ use crate::simd::lowercase_into;
 
 pub const FX_K: u64 = 0x517cc1b727220a95;
 
+pub static ASCII_LOWER_LUT: [u8; 256] = {
+    let mut lut = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let b = i as u8;
+        lut[i] = if b >= b'A' && b <= b'Z' { b + 32 } else { b };
+        i += 1;
+    }
+    lut
+};
+
+/// 0 = normal host byte, 1 = path/query/frag boundary ('/', '?', '#'), 2 = rare authority char ('@', '[', ']', ':')
+static HOST_SPECIAL_LUT: [u8; 256] = {
+    let mut lut = [0u8; 256];
+    lut[b'/' as usize] = 1;
+    lut[b'?' as usize] = 1;
+    lut[b'#' as usize] = 1;
+    lut[b'@' as usize] = 2;
+    lut[b'[' as usize] = 2;
+    lut[b']' as usize] = 2;
+    lut[b':' as usize] = 2;
+    lut
+};
+
 pub static ALNUM_LOWER_LUT: [u8; 256] = {
     let mut lut = [0u8; 256];
     let mut i = 0usize;
@@ -74,48 +98,73 @@ pub fn to_ascii_lower_uninit<'a, const N: usize>(
     }
 }
 
+/// SWAR 8-byte scheme check + single-pass host/port/userinfo + path extraction.
+/// Returns `(host, after_scheme, path_and_query)`.
 #[inline(always)]
-pub fn extract_raw_host_and_rest(raw: &str) -> Option<(&str, &str)> {
+pub fn extract_raw_host_and_rest(raw: &str) -> Option<(&str, &str, &str)> {
     let b = raw.as_bytes();
-    let after_scheme = if b.len() > 8 && b[0..8].eq_ignore_ascii_case(b"https://") {
-        &raw[8..]
-    } else if b.len() > 7 && b[0..7].eq_ignore_ascii_case(b"http://") {
-        &raw[7..]
-    } else if b.len() > 6 && b[0..6].eq_ignore_ascii_case(b"wss://") {
-        &raw[6..]
-    } else if b.len() > 5 && b[0..5].eq_ignore_ascii_case(b"ws://") {
-        &raw[5..]
+    let len = b.len();
+    const HTTPS_LE: u64 = u64::from_le_bytes(*b"https://");
+    const HTTP_LE: u64 = u64::from_le_bytes(*b"http://\0");
+    const LOWER_ALPHA_MASK: u64 = 0x0000_0020_2020_2020; // lowercase bytes 0..5 only
+
+    let scheme_len = if len > 8 {
+        let w = unsafe { (b.as_ptr() as *const u64).read_unaligned() };
+        if (w | LOWER_ALPHA_MASK) == HTTPS_LE {
+            8
+        } else if ((w & 0x00FF_FFFF_FFFF_FFFF) | 0x0000_0000_2020_2020) == HTTP_LE {
+            7
+        } else if b[0..6].eq_ignore_ascii_case(b"wss://") {
+            6
+        } else if b[0..5].eq_ignore_ascii_case(b"ws://") {
+            5
+        } else {
+            return None;
+        }
+    } else if len > 5 && b[0..5].eq_ignore_ascii_case(b"ws://") {
+        5
     } else {
         return None;
     };
 
+    let after_scheme = unsafe { raw.get_unchecked(scheme_len..) };
     let ab = after_scheme.as_bytes();
-    let mut authority_end = ab.len();
-    for (i, &c) in ab.iter().enumerate() {
-        if c == b'/' || c == b'?' || c == b'#' {
-            authority_end = i;
-            break;
+    let mut host_start = 0usize;
+    let mut host_end = ab.len();
+    let mut path_start = ab.len();
+    let mut in_bracket = false;
+    let mut i = 0usize;
+    while i < ab.len() {
+        let c = unsafe { *ab.get_unchecked(i) };
+        let cls = unsafe { *HOST_SPECIAL_LUT.get_unchecked(c as usize) };
+        if cls != 0 {
+            if cls == 1 {
+                if host_end == ab.len() {
+                    host_end = i;
+                }
+                path_start = i;
+                break;
+            }
+            if c == b'@' {
+                host_start = i + 1;
+                host_end = ab.len();
+                in_bracket = false;
+            } else if c == b'[' {
+                in_bracket = true;
+            } else if c == b']' {
+                in_bracket = false;
+            } else if c == b':' && !in_bracket && host_end == ab.len() {
+                host_end = i;
+            }
         }
+        i += 1;
     }
-    let authority = &after_scheme[..authority_end];
-    let host_port = match authority.rfind('@') {
-        Some(idx) => &authority[idx + 1..],
-        None => authority,
-    };
-
-    let host_raw = if host_port.starts_with('[') {
-        host_port
-            .find(']')
-            .map(|i| &host_port[..=i])
-            .unwrap_or(host_port)
-    } else {
-        match host_port.find(':') {
-            Some(idx) => &host_port[..idx],
-            None => host_port,
-        }
-    };
-
-    Some((host_raw.trim_end_matches('.'), after_scheme))
+    while host_end > host_start && unsafe { *ab.get_unchecked(host_end - 1) } == b'.' {
+        host_end -= 1;
+    }
+    let host = unsafe { after_scheme.get_unchecked(host_start..host_end) };
+    let path_and_query = unsafe { after_scheme.get_unchecked(path_start..) };
+    Some((host, after_scheme, path_and_query))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -137,7 +186,7 @@ const MULTI_PART_TLDS: &[&str] = &[
 
 #[inline]
 pub fn parse_url_slice(lower_raw: &str) -> ParsedUrlSlice<'_> {
-    if let Some((host, _)) = extract_raw_host_and_rest(lower_raw) {
+    if let Some((host, _, _)) = extract_raw_host_and_rest(lower_raw) {
         let registrable_domain = extract_registrable_domain_slice(host);
         ParsedUrlSlice {
             raw: lower_raw,
@@ -256,4 +305,44 @@ mod tests {
         let sub = parse_url_slice("https://cdn.news.yahoo.co.jp/app.js");
         assert!(!is_third_party(sub.registrable_domain, src.registrable_domain));
     }
+}
+
+/// Right-to-left case-insensitive 64-bit FxHash for O(host.len()) rolling suffix hashing.
+#[inline(always)]
+pub fn fxhash_rtl_ascii_lower(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        let lb = unsafe { *bytes.get_unchecked(i) }.to_ascii_lowercase() as u64;
+        hash = (hash.rotate_left(5) ^ lb).wrapping_mul(FX_K);
+    }
+    fxhash_finalize(hash)
+}
+
+/// Single-pass right-to-left rolling suffix hasher: hashes `host` ONCE in O(host.len()),
+/// emitting `fxhash_rtl` at every dot boundary (skipping bare TLD) using L1 LUT lowercasing.
+#[inline(always)]
+pub fn for_each_host_suffix_hash<F: FnMut(u64) -> bool>(host: &str, mut f: F) -> bool {
+    let bytes = host.as_bytes();
+    let mut i = bytes.len();
+    if i == 0 {
+        return false;
+    }
+    let lut = ASCII_LOWER_LUT.as_ptr();
+    let mut hash: u64 = 0;
+    let mut dots = 0u32;
+    while i > 0 {
+        i -= 1;
+        let b = unsafe { *bytes.get_unchecked(i) };
+        if b == b'.' {
+            dots += 1;
+            if dots >= 2 && f(fxhash_finalize(hash)) {
+                return true;
+            }
+        }
+        let lb = unsafe { *lut.add(b as usize) } as u64;
+        hash = (hash.rotate_left(5) ^ lb).wrapping_mul(FX_K);
+    }
+    f(fxhash_finalize(hash))
 }

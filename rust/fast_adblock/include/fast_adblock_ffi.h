@@ -25,6 +25,16 @@ typedef enum FastAdblockResourceType {
   FAST_ADBLOCK_RESOURCE_PING = 10,
 } FastAdblockResourceType;
 
+// Bitmask flags for Turbo Mode (default-deny heavy subresources outside allowlist).
+typedef enum FastAdblockTurboFlags {
+  FAST_ADBLOCK_TURBO_OFF = 0,
+  FAST_ADBLOCK_TURBO_BLOCK_SCRIPTS = 1 << 0,
+  FAST_ADBLOCK_TURBO_BLOCK_FONTS = 1 << 1,
+  FAST_ADBLOCK_TURBO_BLOCK_PINGS = 1 << 2,
+  FAST_ADBLOCK_TURBO_BLOCK_3P_FRAMES = 1 << 3,
+  FAST_ADBLOCK_TURBO_ALL = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
+} FastAdblockTurboFlags;
+
 FastAdblockHandle* fast_adblock_init(void);
 void fast_adblock_freeze(FastAdblockHandle* handle);
 void fast_adblock_destroy(FastAdblockHandle* handle);
@@ -38,6 +48,20 @@ size_t fast_adblock_load_filter_text(FastAdblockHandle* handle,
                                      size_t text_len);
 int64_t fast_adblock_load_filter_file(FastAdblockHandle* handle,
                                       const char* path_cstr);
+
+// Enables/configures Turbo Mode bitmask (call before fast_adblock_freeze).
+void fast_adblock_set_turbo_mode(FastAdblockHandle* handle,
+                                 uint32_t turbo_flags);
+
+// Loads newline-separated JS-allowed domains from a file (e.g. allow_js.txt).
+// Returns number of domains loaded, or -1 on error.
+int64_t fast_adblock_load_js_allowlist_file(FastAdblockHandle* handle,
+                                            const char* path_cstr);
+
+// Adds a single domain (e.g. "github.com") to the JS allowlist.
+void fast_adblock_add_js_allow_domain(FastAdblockHandle* handle,
+                                      const char* domain_ptr,
+                                      size_t domain_len);
 
 bool fast_adblock_should_block(const FastAdblockHandle* handle,
                                const char* url_ptr,

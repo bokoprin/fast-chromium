@@ -2,29 +2,51 @@
 set -euo pipefail
 
 # ==============================================================================
-# Fast-Chromium v0.4.0 Extreme Runtime Launcher
-# - 2 MiB `.text` Transparent HugePage LD_PRELOAD (`libtext_hugepage.so`) -> slashes iTLB misses
-# - P-Core Pinning (`taskset -c 0-15` for Intel Core i9-14900KF 8 P-cores)
-# - Optional `--ram-profile`: runs ENTIRE User Data Dir (SQLite History, Cookies,
-#   LocalStorage, Extensions) in `/dev/shm` tmpfs -> ZERO fsync stalls, rsyncs back on exit
-# - 1 GiB RAM-disk HTTP + JS bytecode cache (`/dev/shm`)
-# - Native Wayland + Vulkan + Zero-Copy GPU rasterization (RTX 4080)
+# Fast-Chromium v0.5.0 Extreme Runtime Launcher
+# Modes:
+#   --turbo        : Enables FAST_CHROMIUM_TURBO=1 (blocks JS, Web Fonts, Pings,
+#                    and 3rd-party iframes by default outside allow_js.txt ->
+#                    5x-10x faster loads & massive V8 RAM drop on article/doc sites)
+#   --ultra-light  : Combines --turbo + --process-per-site + tighter V8 heap
+#                    caps (max RAM reduction; relaxes strict Site Isolation)
+#   --ram-profile  : Runs ENTIRE User Data Dir in /dev/shm tmpfs (zero fsync)
 # ==============================================================================
 
 RAM_PROFILE=0
-if [[ "${1:-}" == "--ram-profile" ]]; then
-  RAM_PROFILE=1
-  shift
-fi
+TURBO_MODE=0
+ULTRA_LIGHT=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --ram-profile) RAM_PROFILE=1; shift ;;
+    --turbo)       TURBO_MODE=1; shift ;;
+    --ultra-light) TURBO_MODE=1; ULTRA_LIGHT=1; shift ;;
+    *) break ;;
+  esac
+done
 
 CHROME_BIN="${1:-$HOME/chromium/src/out/FastRelease/chrome}"
 if [[ ! -x "$CHROME_BIN" ]]; then
-  echo "Usage: $0 [--ram-profile] /path/to/out/FastRelease/chrome [extra chrome args...]"
+  echo "Usage: $0 [--turbo] [--ultra-light] [--ram-profile] /path/to/chrome [extra args...]"
   exit 1
 fi
 shift || true
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+CONFIG_ROOT="${XDG_CONFIG_HOME:-$HOME/.config}/fast-chromium"
+mkdir -p "$CONFIG_ROOT"
+
+# Seed allow_js.txt if missing
+if [[ ! -f "$CONFIG_ROOT/allow_js.txt" && -f "$ROOT_DIR/config/allow_js.txt" ]]; then
+  cp "$ROOT_DIR/config/allow_js.txt" "$CONFIG_ROOT/allow_js.txt"
+fi
+
+if [[ "$TURBO_MODE" -eq 1 ]]; then
+  export FAST_CHROMIUM_TURBO=1
+  echo "[Fast-Chromium] Turbo Mode ON (default-deny JS/Fonts/Pings/3P-Frames; edit $CONFIG_ROOT/allow_js.txt)"
+fi
+
+# 2 MiB .text Transparent HugePage preloader
 HUGEPAGE_SO="$ROOT_DIR/native/text_hugepage/libtext_hugepage.so"
 if [[ ! -f "$HUGEPAGE_SO" ]] && command -v gcc >/dev/null 2>&1; then
   gcc -O3 -shared -fPIC "$ROOT_DIR/native/text_hugepage/libtext_hugepage.c" -o "$HUGEPAGE_SO" || true
@@ -37,9 +59,25 @@ RAM_CACHE_DIR="/dev/shm/fast-chromium-cache-$USER"
 mkdir -p "$RAM_CACHE_DIR"
 CACHE_SIZE_BYTES=$((1024 * 1024 * 1024))
 
-EXTRA_PROFILE_ARGS=()
+EXTRA_ARGS=()
+if [[ "$ULTRA_LIGHT" -eq 1 ]]; then
+  echo "[Fast-Chromium] Ultra-Light Mode ON (--process-per-site + 4 renderer limit + tight V8 heap)"
+  EXTRA_ARGS+=(
+    --process-per-site
+    --renderer-process-limit=4
+    --js-flags="--max-old-space-size=256 --max-semi-space-size=8"
+    --disable-smooth-scrolling
+    --blink-settings="lazyFrameLoading=true,lazyImageLoading=true"
+  )
+else
+  EXTRA_ARGS+=(
+    --renderer-process-limit=10
+    --js-flags="--max-semi-space-size=16"
+  )
+fi
+
 if [[ "$RAM_PROFILE" -eq 1 ]]; then
-  DISK_PROFILE="${XDG_CONFIG_HOME:-$HOME/.config}/fast-chromium/profile"
+  DISK_PROFILE="$CONFIG_ROOT/profile"
   RAM_PROFILE_DIR="/dev/shm/fast-chromium-profile-$USER"
   mkdir -p "$DISK_PROFILE" "$RAM_PROFILE_DIR"
   echo "[Fast-Chromium] Syncing profile SSD -> RAM ($RAM_PROFILE_DIR) ..."
@@ -49,25 +87,26 @@ if [[ "$RAM_PROFILE" -eq 1 ]]; then
     rsync -a --delete "$RAM_PROFILE_DIR/" "$DISK_PROFILE/"
   }
   trap sync_back EXIT INT TERM
-  EXTRA_PROFILE_ARGS+=(--user-data-dir="$RAM_PROFILE_DIR")
+  EXTRA_ARGS+=(--user-data-dir="$RAM_PROFILE_DIR")
+else
+  EXTRA_ARGS+=(--user-data-dir="$CONFIG_ROOT/user-data")
 fi
 
-# Pin to Intel Core i9-14900KF P-cores (logical CPUs 0-15) unless overridden
-CPU_SET="${FAST_CHROMIUM_CPUS:-0-15}"
+# Apply CPU affinity when requested for the host.
+CPU_SET="${FAST_CHROMIUM_CPUS:-}"
 PREFIX=()
-if command -v taskset >/dev/null 2>&1; then
+if [[ -n "$CPU_SET" ]]; then
   PREFIX=(taskset -c "$CPU_SET")
 fi
 
 CMD=(
   "${PREFIX[@]}"
   "$CHROME_BIN"
-  "${EXTRA_PROFILE_ARGS[@]}"
-  --ozone-platform=wayland
+  "${EXTRA_ARGS[@]}"
+  --ozone-platform=auto
   --disk-cache-dir="$RAM_CACHE_DIR"
   --disk-cache-size="$CACHE_SIZE_BYTES"
   --media-cache-size=$((256 * 1024 * 1024))
-  --js-flags="--max-semi-space-size=16"
   --enable-gpu-rasterization
   --enable-zero-copy
   --ignore-gpu-blocklist
@@ -80,7 +119,6 @@ CMD=(
   --metrics-recording-only
   --no-first-run
   --no-default-browser-check
-  --renderer-process-limit=10
   "$@"
 )
 

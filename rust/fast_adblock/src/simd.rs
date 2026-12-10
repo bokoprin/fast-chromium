@@ -1,4 +1,4 @@
-/// x86_64 AVX2 32-byte parallel ASCII lowercasing and delimiter-bitmask token scanning.
+/// x86_64 AVX2 32-byte parallel ASCII lowercasing and ultra-fast pointer-based token scanning.
 /// Uses compile-time `target_feature = "avx2"` fast path when built with `-C target-cpu=native`
 /// (zero runtime CPUID check overhead), and avoids store-to-load forwarding stalls.
 use crate::url::{fxhash_finalize, ALNUM_LOWER_LUT, FX_K};
@@ -55,120 +55,47 @@ unsafe fn lowercase_into_avx2(src: &[u8], dst: *mut u8) {
 }
 
 /// Scans `bytes` for alphanumeric tokens of length >= 3, invoking `on_token(fxhash)` for each.
-/// Uses AVX2 32-byte parallel delimiter classification for long URLs (>= 64 bytes) and
-/// branch-minimal 256B LUT scalar scanning for short URLs.
+/// Uses tight pointer-walking 256B `ALNUM_LOWER_LUT` with `tok_start` pointer tracking
+/// (zero per-byte length counter, zero AVX2 delimiter-loop branch mispredictions).
 #[inline(always)]
 pub fn for_each_token_hash<F: FnMut(u64) -> bool>(bytes: &[u8], mut on_token: F) -> bool {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
-    {
-        if bytes.len() >= 64 {
-            return unsafe { for_each_token_hash_avx2(bytes, on_token) };
-        }
-    }
-    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
-    {
-        if bytes.len() >= 64 && is_x86_feature_detected!("avx2") {
-            return unsafe { for_each_token_hash_avx2(bytes, on_token) };
-        }
-    }
-    for_each_token_hash_scalar(bytes, &mut on_token)
-}
+    let lut = ALNUM_LOWER_LUT.as_ptr();
+    let mut p = bytes.as_ptr();
+    let end = unsafe { p.add(bytes.len()) };
 
-#[inline(always)]
-fn for_each_token_hash_scalar<F: FnMut(u64) -> bool>(bytes: &[u8], on_token: &mut F) -> bool {
-    let mut h: u64 = 0;
-    let mut tok_len: usize = 0;
-    for &b in bytes {
-        let c = unsafe { *ALNUM_LOWER_LUT.get_unchecked(b as usize) };
-        if c != 0 {
-            h = (h.rotate_left(5) ^ (c as u64)).wrapping_mul(FX_K);
-            tok_len += 1;
-        } else if tok_len != 0 {
-            if tok_len >= 3 && on_token(fxhash_finalize(h)) {
+    unsafe {
+        while p < end {
+            // Skip delimiters
+            let mut c = *lut.add(*p as usize);
+            while c == 0 {
+                p = p.add(1);
+                if p == end {
+                    return false;
+                }
+                c = *lut.add(*p as usize);
+            }
+
+            // Found start of an alphanumeric token
+            let tok_start = p;
+            let mut h: u64 = (c as u64).wrapping_mul(FX_K);
+            p = p.add(1);
+
+            while p < end {
+                let c2 = *lut.add(*p as usize);
+                if c2 == 0 {
+                    break;
+                }
+                h = (h.rotate_left(5) ^ (c2 as u64)).wrapping_mul(FX_K);
+                p = p.add(1);
+            }
+
+            if (p as usize - tok_start as usize) >= 3 && on_token(fxhash_finalize(h)) {
                 return true;
             }
-            h = 0;
-            tok_len = 0;
-        }
-    }
-    if tok_len >= 3 && on_token(fxhash_finalize(h)) {
-        return true;
-    }
-    false
-}
-
-/// AVX2 32-byte parallel delimiter mask (tzcnt jump, zero store-to-load forwarding stall).
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn for_each_token_hash_avx2<F: FnMut(u64) -> bool>(bytes: &[u8], mut on_token: F) -> bool {
-    use std::arch::x86_64::*;
-
-    let len = bytes.len();
-    let ptr = bytes.as_ptr();
-    let mut offset = 0usize;
-
-    let d0 = _mm256_set1_epi8((b'0' - 1) as i8);
-    let d9 = _mm256_set1_epi8((b'9' + 1) as i8);
-    let la = _mm256_set1_epi8((b'a' - 1) as i8);
-    let lz = _mm256_set1_epi8((b'z' + 1) as i8);
-    let ua = _mm256_set1_epi8((b'A' - 1) as i8);
-    let uz = _mm256_set1_epi8((b'Z' + 1) as i8);
-
-    let mut cur_h: u64 = 0;
-    let mut cur_len: usize = 0;
-
-    while offset + 32 <= len {
-        let v = _mm256_loadu_si256(ptr.add(offset) as *const __m256i);
-
-        let is_digit = _mm256_and_si256(_mm256_cmpgt_epi8(v, d0), _mm256_cmpgt_epi8(d9, v));
-        let is_lower = _mm256_and_si256(_mm256_cmpgt_epi8(v, la), _mm256_cmpgt_epi8(lz, v));
-        let is_upper = _mm256_and_si256(_mm256_cmpgt_epi8(v, ua), _mm256_cmpgt_epi8(uz, v));
-
-        let is_alnum = _mm256_or_si256(is_digit, _mm256_or_si256(is_lower, is_upper));
-        let mut delim_mask = !(_mm256_movemask_epi8(is_alnum) as u32);
-
-        let mut pos = 0usize;
-        while delim_mask != 0 {
-            let delim_pos = delim_mask.trailing_zeros() as usize;
-            for j in pos..delim_pos {
-                let c = (*ptr.add(offset + j)).to_ascii_lowercase() as u64;
-                cur_h = (cur_h.rotate_left(5) ^ c).wrapping_mul(FX_K);
-                cur_len += 1;
+            if p < end {
+                p = p.add(1);
             }
-            if cur_len >= 3 && on_token(fxhash_finalize(cur_h)) {
-                return true;
-            }
-            cur_h = 0;
-            cur_len = 0;
-            pos = delim_pos + 1;
-            delim_mask &= delim_mask - 1;
         }
-
-        for j in pos..32 {
-            let c = (*ptr.add(offset + j)).to_ascii_lowercase() as u64;
-            cur_h = (cur_h.rotate_left(5) ^ c).wrapping_mul(FX_K);
-            cur_len += 1;
-        }
-
-        offset += 32;
-    }
-
-    for &b in &bytes[offset..] {
-        let c = *ALNUM_LOWER_LUT.get_unchecked(b as usize);
-        if c != 0 {
-            cur_h = (cur_h.rotate_left(5) ^ (c as u64)).wrapping_mul(FX_K);
-            cur_len += 1;
-        } else if cur_len != 0 {
-            if cur_len >= 3 && on_token(fxhash_finalize(cur_h)) {
-                return true;
-            }
-            cur_h = 0;
-            cur_len = 0;
-        }
-    }
-
-    if cur_len >= 3 && on_token(fxhash_finalize(cur_h)) {
-        return true;
     }
     false
 }

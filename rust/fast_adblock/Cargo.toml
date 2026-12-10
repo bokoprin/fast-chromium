@@ -1,8 +1,8 @@
 [package]
 name = "fast_adblock"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
-description = "AVX2-accelerated, mmap-shared, zero-allocation, lock-free native adblock engine for Fast-Chromium"
+description = "AVX2 + mmap + Turbo Mode (default-deny JS/Fonts/3P with allowlist) native engine for Fast-Chromium"
 
 [lib]
 name = "fast_adblock"

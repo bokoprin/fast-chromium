@@ -15,137 +15,117 @@ RUST_DIR="$ROOT_DIR/rust/fast_adblock"
 HUGEPAGE_DIR="$ROOT_DIR/native/text_hugepage"
 COMP_DST="$CHROMIUM_SRC/components/fast_adblock"
 
-echo "[1/4] Building Rust fast_adblock v0.4.0 staticlib + compiler (-C target-cpu=native) ..."
-(
-  cd "$RUST_DIR"
-  RUSTFLAGS="-C target-cpu=native" cargo build --release
-)
+echo "[1/4] Building Rust fast_adblock staticlib and filter compiler ..."
+CARGO_TARGET_DIR="$RUST_DIR/target" RUSTFLAGS="-C target-cpu=native" \
+  cargo build --locked --release --manifest-path "$RUST_DIR/Cargo.toml"
 
-echo "[2/4] Building libtext_hugepage.so (2 MiB .text Transparent HugePage preloader) ..."
-(
-  cd "$HUGEPAGE_DIR"
-  gcc -O3 -Wall -Wextra -shared -fPIC libtext_hugepage.c -o libtext_hugepage.so
-)
+echo "[2/4] Building the text huge-page preloader ..."
+gcc -O3 -Wall -Wextra -shared -fPIC "$HUGEPAGE_DIR/libtext_hugepage.c" \
+  -o "$HUGEPAGE_DIR/libtext_hugepage.so"
 
 echo "[3/4] Syncing components/fast_adblock into $COMP_DST ..."
 mkdir -p "$COMP_DST/include" "$COMP_DST/lib"
-cp -v "$ROOT_DIR"/chromium/components/fast_adblock/*.{h,cc} "$COMP_DST/"
-cp -v "$ROOT_DIR/chromium/components/fast_adblock/BUILD.gn" "$COMP_DST/"
-cp -v "$RUST_DIR/include/fast_adblock_ffi.h" "$COMP_DST/include/"
-cp -v "$RUST_DIR/target/release/libfast_adblock.a" "$COMP_DST/lib/"
+cp "$ROOT_DIR"/chromium/components/fast_adblock/*.{h,cc} "$COMP_DST/"
+cp "$ROOT_DIR/chromium/components/fast_adblock/BUILD.gn" "$COMP_DST/"
+cp "$RUST_DIR/include/fast_adblock_ffi.h" "$COMP_DST/include/"
+cp "$RUST_DIR/target/release/libfast_adblock.a" "$COMP_DST/lib/"
 
-echo "[4/4] Integrating Renderer-side (zero-IPC) & Browser-side hooks into Chromium ..."
+echo "[4/4] Integrating Fast-Chromium hooks ..."
 python3 - "$CHROMIUM_SRC" "$ENABLE_RAPTORLAKE" << 'PYEOF'
-import pathlib, sys
+import pathlib
+import sys
 
-src = pathlib.Path(sys.argv[1])
-raptorlake = (len(sys.argv) > 2 and sys.argv[2] == "--raptorlake")
+root = pathlib.Path(sys.argv[1])
+edits = {}
 
-def insert_once(path: pathlib.Path, anchor: str, addition: str, before: bool = True):
-    text = path.read_text(encoding="utf-8")
-    if addition.strip() in text:
-        print(f"  [skip] already patched: {path.relative_to(src)}")
+
+def source(rel):
+    path = root / rel
+    if path not in edits:
+        edits[path] = path.read_text(encoding="utf-8")
+    return path, edits[path]
+
+
+def insert_at(rel, anchor, addition, *, after=False, section=None, last=False):
+    path, text = source(rel)
+    start = text.find(section) if section else 0
+    if start == -1:
+        sys.exit(f"{rel}: missing Chromium integration section {section!r}")
+    end = text.find("\n}", start) if section else len(text)
+    if end == -1:
+        sys.exit(f"{rel}: could not locate end of {section!r}")
+    if addition in text[start:end]:
         return
-    idx = text.find(anchor)
-    if idx == -1:
-        print(f"  [WARN] anchor not found in {path.relative_to(src)}; apply patches/ manually.")
-        return
-    if before:
-        new_text = text[:idx] + addition + text[idx:]
-    else:
-        end = idx + len(anchor)
-        new_text = text[:end] + addition + text[end:]
-    path.write_text(new_text, encoding="utf-8")
-    print(f"  [ok] patched: {path.relative_to(src)}")
+    index = text.rfind(anchor, start, end) if last else text.find(anchor, start, end)
+    if index == -1:
+        sys.exit(f"{rel}: missing Chromium integration anchor {anchor!r}")
+    if after:
+        index += len(anchor)
+    edits[path] = text[:index] + addition + text[index:]
 
-# 1. Renderer-side zero-IPC hook: chrome/renderer/url_loader_throttle_provider_impl.cc
-rtp = src / "chrome/renderer/url_loader_throttle_provider_impl.cc"
-if rtp.exists():
-    insert_once(
-        rtp,
-        '#include "chrome/renderer/url_loader_throttle_provider_impl.h"\n',
-        '#include "components/fast_adblock/adblock_url_loader_throttle.h"\n',
-        before=False,
-    )
-    text = rtp.read_text(encoding="utf-8")
-    if "fast_adblock::AdblockURLLoaderThrottle" not in text:
-        fn_idx = text.find("URLLoaderThrottleProviderImpl::CreateThrottles(")
-        if fn_idx != -1:
-            ret_idx = text.find("return throttles;", fn_idx)
-            if ret_idx != -1:
-                hook = (
-                    "  // Fast-Chromium v0.4.0: cancel ad subresources in Renderer before Mojo IPC.\n"
-                    "  throttles.emplace_back(std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(\n"
-                    "      request.site_for_cookies.RepresentativeUrl()));\n\n  "
-                )
-                rtp.write_text(text[:ret_idx] + hook + text[ret_idx:], encoding="utf-8")
-                print("  [ok] hooked Renderer CreateThrottles (zero-IPC) in url_loader_throttle_provider_impl.cc")
 
-# 2. Browser-side hook: chrome/browser/chrome_content_browser_client.cc
-cbc = src / "chrome/browser/chrome_content_browser_client.cc"
-if cbc.exists():
-    insert_once(
-        cbc,
-        '#include "chrome/browser/chrome_content_browser_client.h"\n',
-        '#include "components/fast_adblock/adblock_url_loader_throttle.h"\n',
-        before=False,
-    )
-    text = cbc.read_text(encoding="utf-8")
-    if "fast_adblock::AdblockURLLoaderThrottle" not in text:
-        fn_idx = text.find("ChromeContentBrowserClient::CreateURLLoaderThrottles(")
-        if fn_idx != -1:
-            ret_idx = text.find("return result;", fn_idx)
-            if ret_idx != -1:
-                hook = (
-                    "  // Fast-Chromium: native lock-free Rust adblock throttle.\n"
-                    "  GURL fast_adblock_initiator = request.request_initiator.has_value()\n"
-                    "      ? request.request_initiator->GetURL()\n"
-                    "      : request.site_for_cookies.RepresentativeUrl();\n"
-                    "  result.push_back(std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(\n"
-                    "      fast_adblock_initiator));\n\n  "
-                )
-                cbc.write_text(text[:ret_idx] + hook + text[ret_idx:], encoding="utf-8")
-                print("  [ok] hooked Browser CreateURLLoaderThrottles in chrome_content_browser_client.cc")
+def include(rel, own_header, header):
+    insert_at(rel, f'#include "{own_header}"\n', f'#include "{header}"\n',
+              after=True)
 
-# 3. Cosmetic CSS helper: chrome/browser/ui/tab_helpers.cc
-th = src / "chrome/browser/ui/tab_helpers.cc"
-if th.exists():
-    insert_once(
-        th,
-        '#include "chrome/browser/ui/tab_helpers.h"\n',
-        '#include "components/fast_adblock/adblock_cosmetic_helper.h"\n',
-        before=False,
-    )
-    insert_once(
-        th,
-        "TabHelpers::AttachTabHelpers(WebContents* web_contents) {\n",
-        "  fast_adblock::AdblockCosmeticHelper::CreateForWebContents(web_contents);\n",
-        before=False,
-    )
 
-# 4. BUILD.gn dependencies (browser, ui, renderer)
-for rel in ("chrome/browser/BUILD.gn", "chrome/browser/ui/BUILD.gn", "chrome/renderer/BUILD.gn"):
-    gn = src / rel
-    if gn.exists():
-        insert_once(
-            gn,
-            '"//components/content_settings/',
-            '"//components/fast_adblock",\n    ',
-            before=True,
-        )
+throttle = "components/fast_adblock/adblock_url_loader_throttle.h"
+gn_dep = '"//components/fast_adblock",\n'
 
-# 5. Optional Raptor Lake CPU tuning in build/config/compiler/BUILD.gn
-if raptorlake:
-    comp_gn = src / "build/config/compiler/BUILD.gn"
-    if comp_gn.exists():
-        insert_once(
-            comp_gn,
-            'if (current_cpu == "x64") {\n',
-            '    if (is_linux) {\n'
-            '      cflags += [ "-march=raptorlake", "-mtune=raptorlake", "-O3", "-fno-semantic-interposition" ]\n'
-            '    }\n',
-            before=False,
-        )
+renderer = "chrome/renderer/url_loader_throttle_provider_impl"
+include(renderer + ".cc", renderer + ".h", throttle)
+insert_at(renderer + ".cc", "  return throttles;",
+          "  if (!is_frame_resource) {\n"
+          "    throttles.emplace_back(\n"
+          "        std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(GURL()));\n"
+          "  }\n\n",
+          section="URLLoaderThrottleProviderImpl::CreateThrottles(")
+insert_at("chrome/renderer/BUILD.gn", "  deps = [\n", "    " + gn_dep,
+          after=True, section='static_library("renderer")')
+
+browser = "chrome/browser/chrome_content_browser_client"
+include(browser + ".cc", browser + ".h", throttle)
+insert_at(browser + ".cc", "  return result;",
+          "  result.push_back(\n"
+          "      std::make_unique<fast_adblock::AdblockURLLoaderThrottle>(GURL()));\n\n",
+          section="ChromeContentBrowserClient::CreateURLLoaderThrottles(", last=True)
+insert_at("chrome/browser/BUILD.gn", "  deps = [\n",
+          "    " + gn_dep + '    "//components/fast_adblock:cosmetic",\n',
+          after=True, section='source_set("core")')
+
+observers = "chrome/browser/universal_web_contents_observers"
+include(observers + ".cc", observers + ".h",
+        "components/fast_adblock/adblock_cosmetic_helper.h")
+insert_at(observers + ".cc", "\n  if (auto* pm_registry",
+          "\n  fast_adblock::AdblockCosmeticHelper::CreateForWebContents(web_contents);\n",
+          section="void AttachUniversalWebContentsObservers(")
+
+main = "chrome/app/chrome_main_delegate"
+include(main + ".cc", main + ".h", "components/fast_adblock/adblock_engine.h")
+insert_at(main + ".cc",
+          "      command_line.GetSwitchValueASCII(switches::kProcessType);\n",
+          "\n  // Load the filters before the renderer loses access to the config directory.\n"
+          "  if (process_type == switches::kZygoteProcess ||\n"
+          "      process_type == switches::kRendererProcess) {\n"
+          "    fast_adblock::AdblockEngine::GetInstance();\n"
+          "  }\n",
+          after=True, section="void ChromeMainDelegate::PreSandboxStartup()")
+insert_at("chrome/BUILD.gn", '        "//content/public/app",\n',
+          "        " + gn_dep,
+          section="    if (is_linux || is_chromeos) {\n      sources += [\n"
+                  '        "app/chrome_dll_resource.h",')
+insert_at("chrome/BUILD.gn", "  _chrome_renderer_deps = [\n", "    " + gn_dep,
+          after=True, section="if (enable_separate_renderer_binary) {\n"
+                               "  _chrome_renderer_sources = [")
+
+if sys.argv[2] == "--raptorlake":
+    insert_at("build/config/compiler/BUILD.gn", 'if (current_cpu == "x64") {\n',
+              '    if (is_linux) {\n'
+              '      cflags += [ "-march=raptorlake", "-mtune=raptorlake" ]\n'
+              '    }\n', after=True)
+
+for path, updated in edits.items():
+    if updated != path.read_text(encoding="utf-8"):
+        path.write_text(updated, encoding="utf-8")
+        print(f"  [ok] patched: {path.relative_to(root)}")
 PYEOF
-
-echo "[Fast-Chromium] v0.4.0 patch & native library sync complete."

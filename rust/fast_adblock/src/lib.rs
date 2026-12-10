@@ -77,8 +77,76 @@ pub unsafe extern "C" fn fast_adblock_destroy(handle: *mut FastAdblockHandle) {
     }
 }
 
-/// Maps a pre-compiled `filters.bin` via `mmap(MAP_SHARED, PROT_READ)`.
-/// Returns total rule count on success, or -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn fast_adblock_set_turbo_mode(
+    handle: *mut FastAdblockHandle,
+    turbo_flags: u32,
+) {
+    if handle.is_null() {
+        return;
+    }
+    let h = &*handle;
+    if !h.frozen.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    if let Ok(mut guard) = h.builder.lock() {
+        if let Some(ref mut eng) = *guard {
+            eng.set_turbo_mode(turbo_flags);
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fast_adblock_add_js_allow_domain(
+    handle: *mut FastAdblockHandle,
+    domain_ptr: *const c_char,
+    domain_len: usize,
+) {
+    if handle.is_null() || domain_ptr.is_null() || domain_len == 0 {
+        return;
+    }
+    let h = &*handle;
+    if !h.frozen.load(Ordering::Acquire).is_null() {
+        return;
+    }
+    let bytes = slice::from_raw_parts(domain_ptr as *const u8, domain_len);
+    if let Ok(dom) = std::str::from_utf8(bytes) {
+        if let Ok(mut guard) = h.builder.lock() {
+            if let Some(ref mut eng) = *guard {
+                eng.add_js_allow_domain(dom);
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fast_adblock_load_js_allowlist_file(
+    handle: *mut FastAdblockHandle,
+    path_cstr: *const c_char,
+) -> i64 {
+    if handle.is_null() || path_cstr.is_null() {
+        return -1;
+    }
+    let h = &*handle;
+    if !h.frozen.load(Ordering::Acquire).is_null() {
+        return -1;
+    }
+    let path = match CStr::from_ptr(path_cstr).to_str() {
+        Ok(p) => p,
+        Err(_) => return -1,
+    };
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(_) => return -1,
+    };
+    if let Ok(mut guard) = h.builder.lock() {
+        if let Some(ref mut eng) = *guard {
+            return eng.load_js_allowlist_text(&content) as i64;
+        }
+    }
+    -1
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn fast_adblock_load_mmap(
     handle: *mut FastAdblockHandle,

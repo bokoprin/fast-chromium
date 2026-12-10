@@ -2,17 +2,20 @@
 
 #include <string>
 
+#include "base/functional/callback_helpers.h"
 #include "base/json/string_escape.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/fast_adblock/adblock_engine.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/isolated_world_ids.h"
+#include "url/gurl.h"
 
 namespace fast_adblock {
 
 namespace {
-// Isolated world ID reserved for FastAdblock cosmetic CSS injection.
-constexpr int32_t kFastAdblockIsolatedWorldId = 10042;
+constexpr int32_t kFastAdblockIsolatedWorldId =
+    content::ISOLATED_WORLD_ID_CONTENT_END;
 }  // namespace
 
 AdblockCosmeticHelper::AdblockCosmeticHelper(content::WebContents* web_contents)
@@ -31,7 +34,7 @@ void AdblockCosmeticHelper::DOMContentLoaded(
     return;
   }
 
-  auto css = AdblockEngine::GetInstance()->GetCosmeticCss(url.host_piece(),
+  auto css = AdblockEngine::GetInstance()->GetCosmeticCss(url.host(),
                                                           /*include_generic=*/false);
   if (!css || css->empty()) {
     return;

@@ -2,6 +2,7 @@
 
 #include "components/fast_adblock/adblock_engine.h"
 #include "net/base/net_errors.h"
+#include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/resource_request.h"
 
 namespace fast_adblock {
@@ -27,19 +28,15 @@ void AdblockURLLoaderThrottle::WillStartRequest(
 
   last_destination_ = request->destination;
 
-  const GURL* source_ptr = &initiator_url_;
-  GURL fallback_source;
-  if (!source_ptr->is_valid()) {
+  if (!initiator_url_.is_valid()) {
     if (request->request_initiator.has_value()) {
-      fallback_source = request->request_initiator->GetURL();
-      source_ptr = &fallback_source;
+      initiator_url_ = request->request_initiator->GetURL();
     } else {
-      fallback_source = request->site_for_cookies.RepresentativeUrl();
-      source_ptr = &fallback_source;
+      initiator_url_ = request->site_for_cookies.RepresentativeUrl();
     }
   }
 
-  if (AdblockEngine::GetInstance()->ShouldBlock(request->url, *source_ptr,
+  if (AdblockEngine::GetInstance()->ShouldBlock(request->url, initiator_url_,
                                                 request->destination)) {
     delegate_->CancelWithError(net::ERR_BLOCKED_BY_CLIENT, "FastAdblock");
   }
@@ -49,9 +46,7 @@ void AdblockURLLoaderThrottle::WillRedirectRequest(
     net::RedirectInfo* redirect_info,
     const network::mojom::URLResponseHead& response_head,
     bool* defer,
-    std::vector<std::string>* to_be_removed_request_headers,
-    net::HttpRequestHeaders* modified_request_headers,
-    net::HttpRequestHeaders* modified_cors_exempt_request_headers) {
+    network::HttpRequestHeadersUpdateParams* headers_update_params) {
   if (!redirect_info || !redirect_info->new_url.SchemeIsHTTPOrHTTPS()) {
     return;
   }

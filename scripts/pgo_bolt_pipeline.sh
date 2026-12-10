@@ -58,10 +58,12 @@ fi
 # --- Stage 3: Final PGO Phase 2 + ThinLTO + --emit-relocs Build ---
 echo "[Stage 3/4] Building final PGO Phase 2 + ThinLTO + --emit-relocs binary..."
 cp "$ROOT_DIR/config/args.gn" "$FINAL_OUT/args.gn"
+sed -i -e '/^chrome_pgo_phase = /d' -e '/^use_thin_lto = /d' "$FINAL_OUT/args.gn"
 cat >> "$FINAL_OUT/args.gn" << EOF
 
 # Custom workload PGO profile & BOLT relocation metadata
 chrome_pgo_phase = 2
+use_thin_lto = true
 pgo_data_path = "$PROF_DIR/custom.profdata"
 ldflags = [ "-Wl,--emit-relocs" ]
 EOF

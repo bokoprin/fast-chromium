@@ -1,52 +1,68 @@
-/// Bitmask of network resource types.
-pub const TYPE_OTHER: u32 = 1 << 0;
-pub const TYPE_DOCUMENT: u32 = 1 << 1;
-pub const TYPE_SUBDOCUMENT: u32 = 1 << 2;
-pub const TYPE_SCRIPT: u32 = 1 << 3;
-pub const TYPE_STYLESHEET: u32 = 1 << 4;
-pub const TYPE_IMAGE: u32 = 1 << 5;
-pub const TYPE_FONT: u32 = 1 << 6;
-pub const TYPE_XHR: u32 = 1 << 7;
-pub const TYPE_MEDIA: u32 = 1 << 8;
-pub const TYPE_WEBSOCKET: u32 = 1 << 9;
-pub const TYPE_PING: u32 = 1 << 10;
-pub const TYPE_ALL: u32 = (1 << 11) - 1;
+/// Bitmask of network resource types (11 bits -> fits in u16).
+pub const TYPE_OTHER: u16 = 1 << 0;
+pub const TYPE_DOCUMENT: u16 = 1 << 1;
+pub const TYPE_SUBDOCUMENT: u16 = 1 << 2;
+pub const TYPE_SCRIPT: u16 = 1 << 3;
+pub const TYPE_STYLESHEET: u16 = 1 << 4;
+pub const TYPE_IMAGE: u16 = 1 << 5;
+pub const TYPE_FONT: u16 = 1 << 6;
+pub const TYPE_XHR: u16 = 1 << 7;
+pub const TYPE_MEDIA: u16 = 1 << 8;
+pub const TYPE_WEBSOCKET: u16 = 1 << 9;
+pub const TYPE_PING: u16 = 1 << 10;
+pub const TYPE_ALL: u16 = (1 << 11) - 1;
 
-pub fn ffi_type_to_mask(resource_type: u32) -> u32 {
-    match resource_type {
-        1 => TYPE_DOCUMENT,
-        2 => TYPE_SUBDOCUMENT,
-        3 => TYPE_SCRIPT,
-        4 => TYPE_STYLESHEET,
-        5 => TYPE_IMAGE,
-        6 => TYPE_FONT,
-        7 => TYPE_XHR,
-        8 => TYPE_MEDIA,
-        9 => TYPE_WEBSOCKET,
-        10 => TYPE_PING,
-        _ => TYPE_OTHER,
+#[inline(always)]
+pub fn ffi_type_to_mask(resource_type: u32) -> u16 {
+    if resource_type <= 10 {
+        1u16 << resource_type
+    } else {
+        TYPE_OTHER
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ThirdPartyConstraint {
-    Any,
-    OnlyThirdParty,
-    OnlyFirstParty,
+    Any = 0,
+    OnlyThirdParty = 1,
+    OnlyFirstParty = 2,
 }
 
+pub const RULE_FLAG_EXCEPTION: u8 = 1 << 0;
+pub const RULE_FLAG_LEFT_ANCHOR: u8 = 1 << 1;
+pub const RULE_FLAG_RIGHT_ANCHOR: u8 = 1 << 2;
+
+#[derive(Debug, Clone)]
+pub struct DomainFilter {
+    pub include: Box<[Box<str>]>,
+    pub exclude: Box<[Box<str>]>,
+}
+
+/// Cache-line compact network rule: 48 bytes (down from 128 bytes, -62.5% RAM).
 #[derive(Debug, Clone)]
 pub struct NetworkRule {
-    pub is_exception: bool,
-    pub pattern: String,
-    pub anchor_domain: Option<String>,
-    pub left_anchor: bool,
-    pub right_anchor: bool,
+    pub pattern: Box<str>,
+    pub anchor_domain: Option<Box<str>>,
+    pub domains: Option<Box<DomainFilter>>,
+    pub type_mask: u16,
+    pub flags: u8,
     pub third_party: ThirdPartyConstraint,
-    pub type_mask: u32,
-    pub include_domains: Vec<String>,
-    pub exclude_domains: Vec<String>,
-    pub index_token: Option<String>,
+}
+
+impl NetworkRule {
+    #[inline(always)]
+    pub fn is_exception(&self) -> bool {
+        (self.flags & RULE_FLAG_EXCEPTION) != 0
+    }
+    #[inline(always)]
+    pub fn left_anchor(&self) -> bool {
+        (self.flags & RULE_FLAG_LEFT_ANCHOR) != 0
+    }
+    #[inline(always)]
+    pub fn right_anchor(&self) -> bool {
+        (self.flags & RULE_FLAG_RIGHT_ANCHOR) != 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -133,8 +149,8 @@ fn parse_network_rule(line: &str) -> Option<NetworkRule> {
     }
 
     let mut third_party = ThirdPartyConstraint::Any;
-    let mut positive_types: u32 = 0;
-    let mut negative_types: u32 = 0;
+    let mut positive_types: u16 = 0;
+    let mut negative_types: u16 = 0;
     let mut include_domains = Vec::new();
     let mut exclude_domains = Vec::new();
 
@@ -177,7 +193,6 @@ fn parse_network_rule(line: &str) -> Option<NetworkRule> {
                 "~document" | "~doc" => negative_types |= TYPE_DOCUMENT,
                 "other" => positive_types |= TYPE_OTHER,
                 "~other" => negative_types |= TYPE_OTHER,
-                // Skip unsupported modifiers cleanly (e.g. csp=, redirect=, badfilter)
                 "badfilter" => return None,
                 s if s.starts_with("csp=") || s.starts_with("redirect=") || s.starts_with("removeparam=") => {
                     return None;
@@ -190,34 +205,30 @@ fn parse_network_rule(line: &str) -> Option<NetworkRule> {
     let type_mask = if positive_types != 0 {
         positive_types & !negative_types
     } else {
-        // By default in EasyList, network rules do not block top-level document navigations
-        // unless `document` is explicitly requested (prevents accidentally blanking whole sites).
         (TYPE_ALL & !TYPE_DOCUMENT) & !negative_types
     };
 
     let mut pat = pattern_raw.to_ascii_lowercase();
-    let mut anchor_domain = None;
-    let mut left_anchor = false;
-    let mut right_anchor = false;
+    let mut anchor_domain: Option<Box<str>> = None;
+    let mut flags: u8 = if is_exception { RULE_FLAG_EXCEPTION } else { 0 };
 
     if pat.ends_with('|') {
-        right_anchor = true;
+        flags |= RULE_FLAG_RIGHT_ANCHOR;
         pat.pop();
     }
 
     if let Some(rest) = pat.strip_prefix("||") {
         let rest_str = rest.to_string();
-        // Extract domain prefix up to first separator (^, /, *, ?)
         let end = rest_str
             .find(|c: char| c == '^' || c == '/' || c == '*' || c == '?' || c == ':')
             .unwrap_or(rest_str.len());
         let dom = &rest_str[..end];
         if !dom.is_empty() && dom.contains('.') {
-            anchor_domain = Some(dom.to_string());
+            anchor_domain = Some(dom.into());
         }
         pat = rest_str;
     } else if let Some(rest) = pat.strip_prefix('|') {
-        left_anchor = true;
+        flags |= RULE_FLAG_LEFT_ANCHOR;
         pat = rest.to_string();
     }
 
@@ -225,23 +236,22 @@ fn parse_network_rule(line: &str) -> Option<NetworkRule> {
         return None;
     }
 
-    let index_token = if anchor_domain.is_none() {
-        extract_best_token(&pat)
-    } else {
+    let domains = if include_domains.is_empty() && exclude_domains.is_empty() {
         None
+    } else {
+        Some(Box::new(DomainFilter {
+            include: include_domains.into_iter().map(String::into_boxed_str).collect(),
+            exclude: exclude_domains.into_iter().map(String::into_boxed_str).collect(),
+        }))
     };
 
     Some(NetworkRule {
-        is_exception,
-        pattern: pat,
+        pattern: pat.into_boxed_str(),
         anchor_domain,
-        left_anchor,
-        right_anchor,
-        third_party,
+        domains,
         type_mask,
-        include_domains,
-        exclude_domains,
-        index_token,
+        flags,
+        third_party,
     })
 }
 
@@ -264,8 +274,9 @@ fn parse_domain_list(raw: &str, sep: char) -> (Vec<String>, Vec<String>) {
     (include, exclude)
 }
 
-/// Extracts the longest alphanumeric token (>= 3 chars) to index non-domain rules.
-pub fn extract_best_token(pattern: &str) -> Option<String> {
+/// Extracts the longest alphanumeric token (>= 3 chars) to index non-domain rules (zero allocation).
+#[inline]
+pub fn extract_best_token(pattern: &str) -> Option<&str> {
     let mut best: Option<&str> = None;
     for part in pattern.split(|c: char| !c.is_ascii_alphanumeric()) {
         if part.len() >= 3
@@ -278,5 +289,5 @@ pub fn extract_best_token(pattern: &str) -> Option<String> {
             best = Some(part);
         }
     }
-    best.map(|s| s.to_string())
+    best
 }

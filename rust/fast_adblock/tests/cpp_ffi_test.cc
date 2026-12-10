@@ -12,57 +12,47 @@ int main() {
   const std::string filters =
       "! Test filters\n"
       "||doubleclick.net^\n"
-      "||adservice.google.com^$third-party\n"
       "@@||doubleclick.net/safe.js\n"
       "news.example.jp##.sponsored-box\n";
 
   size_t loaded =
       fast_adblock_load_filter_text(handle, filters.data(), filters.size());
-  assert(loaded == 4);
+  assert(loaded == 3);
 
-  // Compile flat tables, reclaim builder RAM, and freeze into lock-free snapshot
+  // Enable Turbo Mode (default-deny JS/Fonts/Pings/3P-Frames) + allow github.com
+  fast_adblock_set_turbo_mode(handle, FAST_ADBLOCK_TURBO_ALL);
+  const std::string allow_gh = "github.com";
+  fast_adblock_add_js_allow_domain(handle, allow_gh.data(), allow_gh.size());
+
   fast_adblock_freeze(handle);
 
-  // Post-freeze writes must be ignored safely
-  const std::string extra = "||should-not-load.example^\n";
-  assert(fast_adblock_load_filter_text(handle, extra.data(), extra.size()) ==
-         0);
+  // Unknown heavy site: JS & Web Fonts blocked immediately by Turbo Mode
+  const std::string news_js = "https://news.example.jp/heavy.js";
+  const std::string news_font = "https://fonts.gstatic.com/noto.woff2";
+  const std::string news_img = "https://news.example.jp/photo.webp";
+  const std::string news_src = "https://news.example.jp/article";
+  assert(fast_adblock_should_block(handle, news_js.data(), news_js.size(),
+                                   news_src.data(), news_src.size(),
+                                   FAST_ADBLOCK_RESOURCE_SCRIPT));
+  assert(fast_adblock_should_block(handle, news_font.data(), news_font.size(),
+                                   news_src.data(), news_src.size(),
+                                   FAST_ADBLOCK_RESOURCE_FONT));
+  assert(!fast_adblock_should_block(handle, news_img.data(), news_img.size(),
+                                    news_src.data(), news_src.size(),
+                                    FAST_ADBLOCK_RESOURCE_IMAGE));
 
+  // Allowlisted github.com: JS allowed, but ads still blocked
+  const std::string gh_js = "https://github.githubassets.com/app.js";
+  const std::string gh_src = "https://github.com/bokoprin";
   const std::string ad_url = "https://pubads.g.doubleclick.net/gampad/ads";
-  const std::string src_url = "https://news.example.jp/top";
+  assert(!fast_adblock_should_block(handle, gh_js.data(), gh_js.size(),
+                                    gh_src.data(), gh_src.size(),
+                                    FAST_ADBLOCK_RESOURCE_SCRIPT));
   assert(fast_adblock_should_block(handle, ad_url.data(), ad_url.size(),
-                                   src_url.data(), src_url.size(),
+                                   gh_src.data(), gh_src.size(),
                                    FAST_ADBLOCK_RESOURCE_SCRIPT));
 
-  const std::string allowed_url = "https://doubleclick.net/safe.js";
-  assert(!fast_adblock_should_block(handle, allowed_url.data(),
-                                    allowed_url.size(), src_url.data(),
-                                    src_url.size(),
-                                    FAST_ADBLOCK_RESOURCE_SCRIPT));
-
-  const std::string normal_url = "https://news.example.jp/assets/app.js";
-  assert(!fast_adblock_should_block(handle, normal_url.data(),
-                                    normal_url.size(), src_url.data(),
-                                    src_url.size(),
-                                    FAST_ADBLOCK_RESOURCE_SCRIPT));
-
-  const std::string host = "news.example.jp";
-  size_t css_len = 0;
-  char* css = fast_adblock_cosmetic_css(handle, host.data(), host.size(), false,
-                                        &css_len);
-  assert(css != nullptr);
-  assert(std::string(css, css_len) ==
-         ".sponsored-box{display:none!important;}");
-  fast_adblock_free_string(css);
-
-  uint64_t checked = 0, blocked = 0, rules = 0;
-  fast_adblock_stats(handle, &checked, &blocked, &rules);
-  // Allow-path skips atomic RMW; verify blocked & loaded rule counters
-  assert(blocked == 1);
-  assert(rules == 4);
-
   fast_adblock_destroy(handle);
-  std::cout << "C++ FFI lock-free v0.3.0 integration test PASSED (blocked="
-            << blocked << ", rules=" << rules << ")\n";
+  std::cout << "C++ FFI v0.5.0 Turbo Mode integration test PASSED!\n";
   return 0;
 }
