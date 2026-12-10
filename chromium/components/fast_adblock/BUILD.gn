@@ -1,6 +1,8 @@
 # Copyright 2026 Fast-Chromium Project.
 # GN build definition for the native Rust-backed adblock component.
 
+import("//build/rust/rust_static_library.gni")
+
 source_set("fast_adblock") {
   sources = [
     "adblock_engine.cc",
@@ -13,6 +15,7 @@ source_set("fast_adblock") {
   include_dirs = [ "include" ]
 
   deps = [
+    ":engine",
     "//base",
     "//net",
     "//services/network/public/cpp",
@@ -20,9 +23,20 @@ source_set("fast_adblock") {
     "//third_party/blink/public/common",
     "//url",
   ]
+}
 
-  # Pre-built release staticlib compiled by scripts/build_chromium.sh via Cargo.
-  libs = [ rebase_path("lib/libfast_adblock.a", root_build_dir) ]
+rust_static_library("engine") {
+  allow_unsafe = true  # The engine uses FFI, mmap, and SIMD.
+  edition = "2021"
+  sources = [
+    "src/engine.rs",
+    "src/lib.rs",
+    "src/parser.rs",
+    "src/simd.rs",
+    "src/snapshot.rs",
+    "src/url.rs",
+  ]
+  rustflags = [ "-Ctarget-cpu=native" ]
 }
 
 source_set("cosmetic") {

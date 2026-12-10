@@ -33,7 +33,7 @@ cd /path/to/fast-chromium
 ./scripts/build_chromium.sh ~/chromium/src
 ```
 
-ビルドスクリプトは Rust の標準ライブラリを揃えるため、Chromium の依存関係に含まれる `rustc` で広告ブロックエンジンをコンパイルします。メモリに合わせて `FAST_CHROMIUM_JOBS=6 ./scripts/build_chromium.sh ~/chromium/src` のように並列数を指定できます。出力は `~/chromium/src/out/FastRelease/chrome` です。既存の出力ディレクトリに `args.gn` がある場合はその設定を使用します。
+広告ブロックエンジンは、Chromium 本体と同じ Rust 標準ライブラリを使うよう GN のターゲットとしてビルドします。フィルターを生成するコマンドは Cargo でビルドします。メモリに合わせて `FAST_CHROMIUM_JOBS=6 ./scripts/build_chromium.sh ~/chromium/src` のように並列数を指定できます。出力は `~/chromium/src/out/FastRelease/chrome` です。既存の出力ディレクトリに `args.gn` がある場合はその設定を使用します。
 
 ## 起動
 

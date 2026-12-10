@@ -15,27 +15,22 @@ CHROMIUM_SRC="$(cd "$CHROMIUM_SRC" && pwd)"
 RUST_DIR="$ROOT_DIR/rust/fast_adblock"
 HUGEPAGE_DIR="$ROOT_DIR/native/text_hugepage"
 COMP_DST="$CHROMIUM_SRC/components/fast_adblock"
-CHROMIUM_RUSTC="$CHROMIUM_SRC/third_party/rust-toolchain/bin/rustc"
 
-if [[ ! -x "$CHROMIUM_RUSTC" ]]; then
-  echo "[ERROR] Chromium's Rust compiler is missing. Run gclient sync and gclient runhooks." >&2
-  exit 1
-fi
-
-echo "[1/4] Building Rust fast_adblock staticlib and filter compiler ..."
-RUSTC="$CHROMIUM_RUSTC" CARGO_TARGET_DIR="$RUST_DIR/target" RUSTFLAGS="-C target-cpu=native" \
-  cargo build --locked --release --manifest-path "$RUST_DIR/Cargo.toml"
+echo "[1/4] Building the standalone filter compiler ..."
+CARGO_TARGET_DIR="$RUST_DIR/target" RUSTFLAGS="-C target-cpu=native" \
+  cargo build --locked --release --bin fast_adblock_compiler \
+    --manifest-path "$RUST_DIR/Cargo.toml"
 
 echo "[2/4] Building the text huge-page preloader ..."
 gcc -O3 -Wall -Wextra -shared -fPIC "$HUGEPAGE_DIR/libtext_hugepage.c" \
   -o "$HUGEPAGE_DIR/libtext_hugepage.so"
 
 echo "[3/4] Syncing components/fast_adblock into $COMP_DST ..."
-mkdir -p "$COMP_DST/include" "$COMP_DST/lib"
+mkdir -p "$COMP_DST/include" "$COMP_DST/src"
 cp "$ROOT_DIR"/chromium/components/fast_adblock/*.{h,cc} "$COMP_DST/"
 cp "$ROOT_DIR/chromium/components/fast_adblock/BUILD.gn" "$COMP_DST/"
 cp "$RUST_DIR/include/fast_adblock_ffi.h" "$COMP_DST/include/"
-cp "$RUST_DIR/target/release/libfast_adblock.a" "$COMP_DST/lib/"
+cp "$RUST_DIR"/src/*.rs "$COMP_DST/src/"
 
 echo "[4/4] Integrating Fast-Chromium hooks ..."
 python3 - "$CHROMIUM_SRC" "$ENABLE_RAPTORLAKE" << 'PYEOF'

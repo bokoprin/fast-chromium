@@ -14,7 +14,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CHROMIUM_SRC="$(cd "$CHROMIUM_SRC" && pwd)"
 OUT_DIR="$CHROMIUM_SRC/out/$OUT_NAME"
 
-# 1. Build Rust staticlib and filter compiler, then apply Chromium hooks
+# 1. Build the filter compiler and sync the engine sources and hooks
 "$ROOT_DIR/scripts/apply_patches.sh" "$CHROMIUM_SRC"
 
 # 2. Build a filter snapshot using the current compiler
