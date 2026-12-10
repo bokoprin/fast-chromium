@@ -11,12 +11,19 @@ if [[ -z "$CHROMIUM_SRC" || ! -d "$CHROMIUM_SRC/chrome/browser" ]]; then
 fi
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+CHROMIUM_SRC="$(cd "$CHROMIUM_SRC" && pwd)"
 RUST_DIR="$ROOT_DIR/rust/fast_adblock"
 HUGEPAGE_DIR="$ROOT_DIR/native/text_hugepage"
 COMP_DST="$CHROMIUM_SRC/components/fast_adblock"
+CHROMIUM_RUSTC="$CHROMIUM_SRC/third_party/rust-toolchain/bin/rustc"
+
+if [[ ! -x "$CHROMIUM_RUSTC" ]]; then
+  echo "[ERROR] Chromium's Rust compiler is missing. Run gclient sync and gclient runhooks." >&2
+  exit 1
+fi
 
 echo "[1/4] Building Rust fast_adblock staticlib and filter compiler ..."
-CARGO_TARGET_DIR="$RUST_DIR/target" RUSTFLAGS="-C target-cpu=native" \
+RUSTC="$CHROMIUM_RUSTC" CARGO_TARGET_DIR="$RUST_DIR/target" RUSTFLAGS="-C target-cpu=native" \
   cargo build --locked --release --manifest-path "$RUST_DIR/Cargo.toml"
 
 echo "[2/4] Building the text huge-page preloader ..."
