@@ -103,7 +103,7 @@ CMD=(
   "${PREFIX[@]}"
   "$CHROME_BIN"
   "${EXTRA_ARGS[@]}"
-  --ozone-platform=auto
+  --ozone-platform=wayland
   --disk-cache-dir="$RAM_CACHE_DIR"
   --disk-cache-size="$CACHE_SIZE_BYTES"
   --media-cache-size=$((256 * 1024 * 1024))
