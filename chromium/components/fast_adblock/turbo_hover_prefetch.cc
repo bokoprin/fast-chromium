@@ -95,11 +95,10 @@ GURL StripRef(const GURL& url) {
 
 bool IsHtmlPrefetchEnvEnabled() {
   auto env = base::Environment::Create();
-  std::string val;
-  if (env->GetVar("FAST_CHROMIUM_TURBO", &val) && val == "1") {
+  if (env->GetVar("FAST_CHROMIUM_TURBO") == "1") {
     return true;
   }
-  if (env->GetVar("FAST_CHROMIUM_HOVER_PREFETCH", &val) && val == "1") {
+  if (env->GetVar("FAST_CHROMIUM_HOVER_PREFETCH") == "1") {
     return true;
   }
   return false;

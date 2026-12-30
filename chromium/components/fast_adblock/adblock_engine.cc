@@ -59,20 +59,19 @@ std::filesystem::path Utf8ToPath(const std::string& s) {
 
 std::filesystem::path GetConfigRoot() {
   auto env = base::Environment::Create();
-  std::string val;
 #if BUILDFLAG(IS_WIN)
-  if (env->GetVar("LOCALAPPDATA", &val) && !val.empty()) {
-    return Utf8ToPath(val) / "fast-chromium";
+  if (auto val = env->GetVar("LOCALAPPDATA"); val && !val->empty()) {
+    return Utf8ToPath(*val) / "fast-chromium";
   }
-  if (env->GetVar("USERPROFILE", &val) && !val.empty()) {
-    return Utf8ToPath(val) / ".config" / "fast-chromium";
+  if (auto val = env->GetVar("USERPROFILE"); val && !val->empty()) {
+    return Utf8ToPath(*val) / ".config" / "fast-chromium";
   }
 #else
-  if (env->GetVar("XDG_CONFIG_HOME", &val) && !val.empty()) {
-    return std::filesystem::path(val) / "fast-chromium";
+  if (auto val = env->GetVar("XDG_CONFIG_HOME"); val && !val->empty()) {
+    return std::filesystem::path(*val) / "fast-chromium";
   }
-  if (env->GetVar("HOME", &val) && !val.empty()) {
-    return std::filesystem::path(val) / ".config" / "fast-chromium";
+  if (auto val = env->GetVar("HOME"); val && !val->empty()) {
+    return std::filesystem::path(*val) / ".config" / "fast-chromium";
   }
 #endif
   return {};
@@ -108,12 +107,8 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
   // Turbo Mode: default-deny JS, Web Fonts, Pings, and 3rd-party iframes
   // outside the config dir's allow_js.txt when FAST_CHROMIUM_TURBO=1.
   auto env = base::Environment::Create();
-  std::string turbo;
-  std::string image_lite;
-  const bool turbo_enabled =
-      env->GetVar("FAST_CHROMIUM_TURBO", &turbo) && turbo == "1";
-  const bool image_lite_enabled =
-      env->GetVar("FAST_CHROMIUM_IMAGE_LITE", &image_lite) && image_lite == "1";
+  const bool turbo_enabled = env->GetVar("FAST_CHROMIUM_TURBO") == "1";
+  const bool image_lite_enabled = env->GetVar("FAST_CHROMIUM_IMAGE_LITE") == "1";
   if (turbo_enabled || image_lite_enabled) {
     uint32_t turbo_flags = 0;
     if (turbo_enabled) {
