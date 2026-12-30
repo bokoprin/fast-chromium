@@ -19,7 +19,7 @@
 #include "net/base/load_flags.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/base/schemeful_site.h"
-#include "net/base/site_for_cookies.h"
+#include "net/cookies/site_for_cookies.h"
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request.h"
