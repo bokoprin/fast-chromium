@@ -68,7 +68,7 @@ void AdblockRenderFrameObserver::DidCreateDocumentElement() {
   if (!css || css->empty()) {
     return;
   }
-  doc.InsertStyleSheet(blink::WebString::FromUTF8(*css));
+  doc.InsertStyleSheet(blink::WebString::FromUtf8(*css));
 }
 
 void AdblockRenderFrameObserver::OnDestruct() {
