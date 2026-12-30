@@ -798,7 +798,7 @@ impl AdblockEngine {
         )
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn load_mmap_snapshot(&mut self, path: &str) -> io::Result<u64> {
         let snap = MmapSnapshot::open_mmap(path)?;
         let total = snap.total_rule_count;
@@ -1321,7 +1321,6 @@ mod tests {
         engine.compile();
         let load_dur = t_load.elapsed();
         assert_eq!(mapped_rules, 50_003);
-        let _ = std::fs::remove_file(&snap_path);
 
         let urls = [
             ("https://github.com/torvalds/linux/blob/master/README", "https://github.com/", 5),
@@ -1349,5 +1348,7 @@ mod tests {
             ns_per_req,
             1000.0 / ns_per_req
         );
+        drop(engine);
+        let _ = std::fs::remove_file(&snap_path);
     }
 }

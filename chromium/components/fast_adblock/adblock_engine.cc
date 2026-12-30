@@ -1,10 +1,11 @@
 #include "components/fast_adblock/adblock_engine.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <string>
 
+#include "base/environment.h"
 #include "base/logging.h"
+#include "build/build_config.h"
 #include "components/fast_adblock/include/fast_adblock_ffi.h"
 
 namespace fast_adblock {
@@ -44,13 +45,36 @@ uint32_t ToFfiResourceType(network::mojom::RequestDestination dest) {
   }
 }
 
+std::string PathToUtf8(const std::filesystem::path& p) {
+  auto u8 = p.u8string();
+  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+#if BUILDFLAG(IS_WIN)
+std::filesystem::path Utf8ToPath(const std::string& s) {
+  return std::filesystem::path(
+      std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+#endif
+
 std::filesystem::path GetConfigRoot() {
-  if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
-    return std::filesystem::path(xdg) / "fast-chromium";
+  auto env = base::Environment::Create();
+  std::string val;
+#if BUILDFLAG(IS_WIN)
+  if (env->GetVar("LOCALAPPDATA", &val) && !val.empty()) {
+    return Utf8ToPath(val) / "fast-chromium";
   }
-  if (const char* home = std::getenv("HOME"); home && *home) {
-    return std::filesystem::path(home) / ".config" / "fast-chromium";
+  if (env->GetVar("USERPROFILE", &val) && !val.empty()) {
+    return Utf8ToPath(val) / ".config" / "fast-chromium";
   }
+#else
+  if (env->GetVar("XDG_CONFIG_HOME", &val) && !val.empty()) {
+    return std::filesystem::path(val) / "fast-chromium";
+  }
+  if (env->GetVar("HOME", &val) && !val.empty()) {
+    return std::filesystem::path(val) / ".config" / "fast-chromium";
+  }
+#endif
   return {};
 }
 
@@ -82,25 +106,27 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
   }
 
   // Turbo Mode: default-deny JS, Web Fonts, Pings, and 3rd-party iframes
-  // outside ~/.config/fast-chromium/allow_js.txt when FAST_CHROMIUM_TURBO=1.
-  if (const char* turbo = std::getenv("FAST_CHROMIUM_TURBO");
-      turbo && std::string_view(turbo) == "1") {
+  // outside the config dir's allow_js.txt when FAST_CHROMIUM_TURBO=1.
+  auto env = base::Environment::Create();
+  std::string turbo;
+  if (env->GetVar("FAST_CHROMIUM_TURBO", &turbo) && turbo == "1") {
     fast_adblock_set_turbo_mode(handle_.get(), FAST_ADBLOCK_TURBO_ALL);
     std::filesystem::path allow_path = root / "allow_js.txt";
     if (std::filesystem::is_regular_file(allow_path, ec)) {
-      int64_t allowed = fast_adblock_load_js_allowlist_file(
-          handle_.get(), allow_path.string().c_str());
+      const std::string allow_str = PathToUtf8(allow_path);
+      int64_t allowed =
+          fast_adblock_load_js_allowlist_file(handle_.get(), allow_str.c_str());
       LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (allowlisted " << allowed
-                << " JS domains from " << allow_path.string() << ")";
+                << " JS domains from " << allow_str << ")";
     } else {
       LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (strict: only localhost JS allowed)";
     }
   }
 
-  // Fast path: zero-copy POSIX mmap(MAP_SHARED) of pre-compiled filters.bin.
+  // Fast path: zero-copy mmap / CreateFileMappingW of pre-compiled filters.bin.
   std::filesystem::path bin_path = root / "filters.bin";
   if (std::filesystem::is_regular_file(bin_path, ec)) {
-    const std::string bin_str = bin_path.string();
+    const std::string bin_str = PathToUtf8(bin_path);
     int64_t mapped = fast_adblock_load_mmap(handle_.get(), bin_str.c_str());
     if (mapped > 0) {
       LOG(INFO) << "[FastAdblock] mmap-loaded " << mapped
@@ -111,9 +137,10 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
 
   // Fallback: parse raw *.txt lists if filters.bin has not been compiled yet.
   std::filesystem::path dir = root / "filters";
+  const std::string dir_str = PathToUtf8(dir);
   if (!std::filesystem::exists(dir, ec)) {
-    LOG(WARNING) << "[FastAdblock] Filter directory not found: " << dir.string()
-                 << " (run scripts/update_filters.sh)";
+    LOG(WARNING) << "[FastAdblock] Filter directory not found: " << dir_str
+                 << " (run scripts/update_filters.ps1 or .sh)";
     return;
   }
 
@@ -122,14 +149,14 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
     if (!entry.is_regular_file(ec) || entry.path().extension() != ".txt") {
       continue;
     }
-    const std::string path_str = entry.path().string();
+    const std::string path_str = PathToUtf8(entry.path());
     int64_t count = fast_adblock_load_filter_file(handle_.get(), path_str.c_str());
     if (count > 0) {
       total_loaded += count;
     }
   }
   LOG(INFO) << "[FastAdblock] Parsed " << total_loaded << " rules from "
-            << dir.string();
+            << dir_str;
 }
 
 bool AdblockEngine::ShouldBlock(

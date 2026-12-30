@@ -11,6 +11,9 @@ use std::slice;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+
 const MAGIC: &[u8; 8] = b"FADB0007";
 pub const PURE_BLOOM_WORDS: usize = 4096; // 32 KiB
 pub const PATH_BLOOM_WORDS: usize = 2048; // 16 KiB
@@ -48,6 +51,32 @@ const PROT_READ: std::os::raw::c_int = 1;
 #[cfg(unix)]
 const MAP_SHARED: std::os::raw::c_int = 1;
 
+#[cfg(windows)]
+extern "system" {
+    fn CreateFileMappingW(
+        hFile: *mut std::ffi::c_void,
+        lpFileMappingAttributes: *mut std::ffi::c_void,
+        flProtect: u32,
+        dwMaximumSizeHigh: u32,
+        dwMaximumSizeLow: u32,
+        lpName: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn MapViewOfFile(
+        hFileMappingObject: *mut std::ffi::c_void,
+        dwDesiredAccess: u32,
+        dwFileOffsetHigh: u32,
+        dwFileOffsetLow: u32,
+        dwNumberOfBytesToMap: usize,
+    ) -> *mut std::ffi::c_void;
+    fn UnmapViewOfFile(lpBaseAddress: *const std::ffi::c_void) -> i32;
+    fn CloseHandle(hObject: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+const PAGE_READONLY: u32 = 0x02;
+#[cfg(windows)]
+const FILE_MAP_READ: u32 = 0x0004;
+
 pub struct MmapSnapshot {
     ptr: *const u8,
     len: usize,
@@ -68,6 +97,12 @@ impl Drop for MmapSnapshot {
         if !self.ptr.is_null() && self.len > 0 {
             unsafe {
                 munmap(self.ptr as *mut std::ffi::c_void, self.len);
+            }
+        }
+        #[cfg(windows)]
+        if !self.ptr.is_null() && self.len > 0 {
+            unsafe {
+                UnmapViewOfFile(self.ptr as *const std::ffi::c_void);
             }
         }
     }
@@ -128,6 +163,39 @@ impl MmapSnapshot {
         Ok(())
     }
 
+    #[cfg(any(unix, windows))]
+    unsafe fn from_mapped_ptr(base: *const u8, len: usize) -> io::Result<Self> {
+        let hdr = slice::from_raw_parts(base, HEADER_SIZE);
+        if &hdr[0..8] != MAGIC {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad magic"));
+        }
+
+        let pure_slot_count = u64::from_le_bytes(hdr[8..16].try_into().unwrap()) as usize;
+        let total_rule_count = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+        let extra_text_offset = u64::from_le_bytes(hdr[24..32].try_into().unwrap()) as usize;
+        let extra_text_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap()) as usize;
+        let extra_flags = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
+
+        let expected_end = extra_text_offset.saturating_add(extra_text_len);
+        if expected_end > len || (pure_slot_count > 0 && !pure_slot_count.is_power_of_two()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "corrupt snapshot header",
+            ));
+        }
+
+        Ok(Self {
+            ptr: base,
+            len,
+            pure_slot_count,
+            pure_mask: pure_slot_count.saturating_sub(1),
+            total_rule_count,
+            extra_flags,
+            extra_text_offset,
+            extra_text_len,
+        })
+    }
+
     #[cfg(unix)]
     pub fn open_mmap(path: &str) -> io::Result<Self> {
         let file = File::open(path)?;
@@ -146,38 +214,54 @@ impl MmapSnapshot {
                 return Err(io::Error::last_os_error());
             }
 
-            let base = mapped as *const u8;
-            let hdr = slice::from_raw_parts(base, HEADER_SIZE);
-            if &hdr[0..8] != MAGIC {
-                munmap(mapped, len);
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad magic"));
+            match Self::from_mapped_ptr(mapped as *const u8, len) {
+                Ok(snap) => Ok(snap),
+                Err(err) => {
+                    munmap(mapped, len);
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn open_mmap(path: &str) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len() as usize;
+        if len < SLOTS_OFF {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "snapshot file too small",
+            ));
+        }
+
+        unsafe {
+            let mapping = CreateFileMappingW(
+                file.as_raw_handle() as *mut std::ffi::c_void,
+                ptr::null_mut(),
+                PAGE_READONLY,
+                0,
+                0,
+                ptr::null(),
+            );
+            if mapping.is_null() {
+                return Err(io::Error::last_os_error());
             }
 
-            let pure_slot_count = u64::from_le_bytes(hdr[8..16].try_into().unwrap()) as usize;
-            let total_rule_count = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
-            let extra_text_offset = u64::from_le_bytes(hdr[24..32].try_into().unwrap()) as usize;
-            let extra_text_len = u64::from_le_bytes(hdr[32..40].try_into().unwrap()) as usize;
-            let extra_flags = u64::from_le_bytes(hdr[40..48].try_into().unwrap());
-
-            let expected_end = extra_text_offset.saturating_add(extra_text_len);
-            if expected_end > len || (pure_slot_count > 0 && !pure_slot_count.is_power_of_two()) {
-                munmap(mapped, len);
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "corrupt snapshot header",
-                ));
+            let mapped = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len);
+            CloseHandle(mapping);
+            drop(file);
+            if mapped.is_null() {
+                return Err(io::Error::last_os_error());
             }
 
-            Ok(Self {
-                ptr: base,
-                len,
-                pure_slot_count,
-                pure_mask: pure_slot_count.saturating_sub(1),
-                total_rule_count,
-                extra_flags,
-                extra_text_offset,
-                extra_text_len,
-            })
+            match Self::from_mapped_ptr(mapped as *const u8, len) {
+                Ok(snap) => Ok(snap),
+                Err(err) => {
+                    UnmapViewOfFile(mapped as *const std::ffi::c_void);
+                    Err(err)
+                }
+            }
         }
     }
 

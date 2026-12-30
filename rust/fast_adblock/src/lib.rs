@@ -163,7 +163,7 @@ pub unsafe extern "C" fn fast_adblock_load_mmap(
         Ok(p) => p,
         Err(_) => return -1,
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Ok(mut guard) = h.builder.lock() {
         if let Some(ref mut eng) = *guard {
             return match eng.load_mmap_snapshot(path) {
