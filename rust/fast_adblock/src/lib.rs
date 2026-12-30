@@ -255,6 +255,23 @@ pub unsafe extern "C" fn fast_adblock_should_block(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fast_adblock_should_block_document_js(
+    handle: *const FastAdblockHandle,
+    host_ptr: *const c_char,
+    host_len: usize,
+) -> bool {
+    if handle.is_null() || host_ptr.is_null() || host_len == 0 {
+        return false;
+    }
+    let host_bytes = slice::from_raw_parts(host_ptr as *const u8, host_len);
+    let host = match std::str::from_utf8(host_bytes) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    (*handle).with_engine(false, |eng| eng.should_block_document_js(host))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fast_adblock_cosmetic_css(
     handle: *const FastAdblockHandle,
     host_ptr: *const c_char,

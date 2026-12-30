@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use crate::parser::{
     extract_best_token, ffi_type_to_mask, parse_line, CosmeticRule, NetworkRule, ParsedRule, ThirdPartyConstraint,
-    TYPE_ALL, TYPE_DOCUMENT, TYPE_FONT, TYPE_PING, TYPE_SCRIPT, TYPE_SUBDOCUMENT,
+    TYPE_ALL, TYPE_DOCUMENT, TYPE_FONT, TYPE_IMAGE, TYPE_PING, TYPE_SCRIPT, TYPE_SUBDOCUMENT,
 };
 use crate::simd::for_each_token_hash;
 use crate::snapshot::{
@@ -24,6 +24,7 @@ pub const TURBO_BLOCK_SCRIPTS: u32 = 1 << 0;
 pub const TURBO_BLOCK_FONTS: u32 = 1 << 1;
 pub const TURBO_BLOCK_PINGS: u32 = 1 << 2;
 pub const TURBO_BLOCK_3P_FRAMES: u32 = 1 << 3;
+pub const TURBO_BLOCK_3P_IMAGES: u32 = 1 << 4;
 
 struct WordBloom32K {
     words: Box<[u64; 4096]>,
@@ -661,6 +662,18 @@ impl AdblockEngine {
         })
     }
 
+    #[inline]
+    pub fn should_block_document_js(&self, host: &str) -> bool {
+        if (self.turbo_flags & TURBO_BLOCK_SCRIPTS) == 0 {
+            return false;
+        }
+        let trimmed = host.trim().trim_end_matches('.');
+        if trimmed.is_empty() || self.is_js_allowed_host(trimmed) {
+            return false;
+        }
+        true
+    }
+
     /// Evaluates Turbo Mode (default-deny heavy subresources outside JS allowlist).
     /// Eliminates 80-90% of CPU/RAM/network overhead on non-whitelisted pages (5x-10x speedup).
     /// Pre-URL-parse Turbo fast path for PING, FONT, and SCRIPT with explicit source_url.
@@ -693,6 +706,17 @@ impl AdblockEngine {
             return !self.is_js_allowed_host(raw_host);
         }
         if type_mask == TYPE_SUBDOCUMENT && (flags & TURBO_BLOCK_3P_FRAMES) != 0 {
+            if let Some((src_host, _, _)) = extract_raw_host_and_rest(raw_source) {
+                if !self.is_js_allowed_host(src_host) {
+                    let req_etld = extract_registrable_domain_slice(raw_host);
+                    let src_etld = extract_registrable_domain_slice(src_host);
+                    if !req_etld.eq_ignore_ascii_case(src_etld) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if type_mask == TYPE_IMAGE && (flags & TURBO_BLOCK_3P_IMAGES) != 0 {
             if let Some((src_host, _, _)) = extract_raw_host_and_rest(raw_source) {
                 if !self.is_js_allowed_host(src_host) {
                     let req_etld = extract_registrable_domain_slice(raw_host);
@@ -1350,5 +1374,59 @@ mod tests {
         );
         drop(engine);
         let _ = std::fs::remove_file(&snap_path);
+    }
+
+    #[test]
+    fn test_should_block_document_js() {
+        let mut engine = AdblockEngine::new();
+        engine.add_js_allow_domain("github.com");
+        engine.compile();
+
+        // Turbo OFF -> always allow
+        assert!(!engine.should_block_document_js("unknown.example"));
+        assert!(!engine.should_block_document_js("github.com"));
+
+        // Turbo ON
+        engine.set_turbo_mode(TURBO_BLOCK_SCRIPTS | TURBO_BLOCK_FONTS | TURBO_BLOCK_PINGS);
+        assert!(!engine.should_block_document_js("github.com"));
+        assert!(!engine.should_block_document_js("github.com."));
+        assert!(!engine.should_block_document_js("gist.github.com"));
+        assert!(!engine.should_block_document_js("localhost"));
+        assert!(!engine.should_block_document_js("127.0.0.1"));
+        assert!(!engine.should_block_document_js("[::1]"));
+        assert!(!engine.should_block_document_js(""));
+        assert!(engine.should_block_document_js("unknown.example"));
+    }
+
+    #[test]
+    fn test_turbo_block_3p_images() {
+        let mut engine = AdblockEngine::new();
+        engine.add_js_allow_domain("github.com");
+        engine.set_turbo_mode(
+            TURBO_BLOCK_SCRIPTS
+                | TURBO_BLOCK_FONTS
+                | TURBO_BLOCK_PINGS
+                | TURBO_BLOCK_3P_IMAGES,
+        );
+        engine.compile();
+
+        // 1P image allowed
+        assert!(!engine.should_block(
+            "https://img.blog.example/hero.webp",
+            "https://blog.example/post/1",
+            5
+        ));
+        // 3P image blocked on non-allowlisted page
+        assert!(engine.should_block(
+            "https://cdn.other.example/banner.png",
+            "https://blog.example/post/1",
+            5
+        ));
+        // 3P image allowed on allowlisted page
+        assert!(!engine.should_block(
+            "https://avatars.githubusercontent.com/u/1",
+            "https://github.com/torvalds/linux",
+            5
+        ));
     }
 }

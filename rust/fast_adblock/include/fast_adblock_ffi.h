@@ -32,6 +32,7 @@ typedef enum FastAdblockTurboFlags {
   FAST_ADBLOCK_TURBO_BLOCK_FONTS = 1 << 1,
   FAST_ADBLOCK_TURBO_BLOCK_PINGS = 1 << 2,
   FAST_ADBLOCK_TURBO_BLOCK_3P_FRAMES = 1 << 3,
+  FAST_ADBLOCK_TURBO_BLOCK_3P_IMAGES = 1 << 4,
   FAST_ADBLOCK_TURBO_ALL = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
 } FastAdblockTurboFlags;
 
@@ -69,6 +70,10 @@ bool fast_adblock_should_block(const FastAdblockHandle* handle,
                                const char* source_url_ptr,
                                size_t source_url_len,
                                uint32_t resource_type);
+
+bool fast_adblock_should_block_document_js(const FastAdblockHandle* handle,
+                                           const char* host_ptr,
+                                           size_t host_len);
 
 char* fast_adblock_cosmetic_css(const FastAdblockHandle* handle,
                                 const char* host_ptr,

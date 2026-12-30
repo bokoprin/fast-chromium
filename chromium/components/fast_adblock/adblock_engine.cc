@@ -109,16 +109,40 @@ void AdblockEngine::LoadFiltersFromConfigDir() {
   // outside the config dir's allow_js.txt when FAST_CHROMIUM_TURBO=1.
   auto env = base::Environment::Create();
   std::string turbo;
-  if (env->GetVar("FAST_CHROMIUM_TURBO", &turbo) && turbo == "1") {
-    fast_adblock_set_turbo_mode(handle_.get(), FAST_ADBLOCK_TURBO_ALL);
+  std::string image_lite;
+  const bool turbo_enabled =
+      env->GetVar("FAST_CHROMIUM_TURBO", &turbo) && turbo == "1";
+  const bool image_lite_enabled =
+      env->GetVar("FAST_CHROMIUM_IMAGE_LITE", &image_lite) && image_lite == "1";
+  if (turbo_enabled || image_lite_enabled) {
+    uint32_t turbo_flags = 0;
+    if (turbo_enabled) {
+      turbo_flags |= FAST_ADBLOCK_TURBO_ALL;
+    }
+    if (image_lite_enabled) {
+      turbo_flags |= FAST_ADBLOCK_TURBO_BLOCK_3P_IMAGES;
+    }
     std::filesystem::path allow_path = root / "allow_js.txt";
-    if (std::filesystem::is_regular_file(allow_path, ec)) {
+    std::error_code allow_ec;
+    const bool allow_exists = std::filesystem::is_regular_file(allow_path, allow_ec);
+    if (allow_ec) {
+      LOG(WARNING) << "[FastAdblock] Failed to access allow_js.txt ("
+                   << allow_ec.message()
+                   << "); disabling Turbo JS block to avoid fail-closed outage.";
+      turbo_flags &= ~FAST_ADBLOCK_TURBO_BLOCK_SCRIPTS;
+    }
+    fast_adblock_set_turbo_mode(handle_.get(), turbo_flags);
+    if (allow_exists) {
       const std::string allow_str = PathToUtf8(allow_path);
       int64_t allowed =
           fast_adblock_load_js_allowlist_file(handle_.get(), allow_str.c_str());
+      if (allowed < 0) {
+        LOG(WARNING) << "[FastAdblock] Failed to read " << allow_str
+                     << "; JS allowlist may be empty.";
+      }
       LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (allowlisted " << allowed
                 << " JS domains from " << allow_str << ")";
-    } else {
+    } else if (!allow_ec) {
       LOG(INFO) << "[FastAdblock] Turbo Mode ACTIVE (strict: only localhost JS allowed)";
     }
   }
@@ -179,6 +203,14 @@ bool AdblockEngine::ShouldBlock(
   return fast_adblock_should_block(handle_.get(), url_spec.data(), url_spec.size(),
                                    src_spec.data(), src_spec.size(),
                                    ToFfiResourceType(destination));
+}
+
+bool AdblockEngine::ShouldBlockDocumentJs(std::string_view host) const {
+  if (!handle_ || host.empty()) {
+    return false;
+  }
+  return fast_adblock_should_block_document_js(handle_.get(), host.data(),
+                                               host.size());
 }
 
 std::optional<std::string> AdblockEngine::GetCosmeticCss(

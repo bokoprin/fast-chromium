@@ -35,6 +35,9 @@ class AdblockEngine {
                    const GURL& source_url,
                    network::mojom::RequestDestination destination) const;
 
+  // Returns true if inline/document JS should be blocked for |host| in Turbo Mode.
+  bool ShouldBlockDocumentJs(std::string_view host) const;
+
   // Returns a domain-specific cosmetic hiding stylesheet, or std::nullopt.
   std::optional<std::string> GetCosmeticCss(std::string_view host,
                                             bool include_generic = false) const;

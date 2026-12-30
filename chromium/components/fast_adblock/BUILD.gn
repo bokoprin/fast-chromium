@@ -52,3 +52,34 @@ source_set("cosmetic") {
     "//url",
   ]
 }
+
+source_set("renderer_observer") {
+  sources = [
+    "adblock_render_frame_observer.cc",
+    "adblock_render_frame_observer.h",
+  ]
+  deps = [
+    ":fast_adblock",
+    "//base",
+    "//content/public/renderer",
+    "//third_party/blink/public:blink",
+    "//url",
+  ]
+}
+
+source_set("hover_prefetch") {
+  sources = [
+    "turbo_hover_prefetch.cc",
+    "turbo_hover_prefetch.h",
+  ]
+  deps = [
+    ":fast_adblock",
+    "//base",
+    "//content/public/browser",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//url",
+  ]
+}

@@ -21,6 +21,9 @@ class AdblockURLLoaderThrottle : public blink::URLLoaderThrottle {
       const network::mojom::URLResponseHead& response_head,
       bool* defer,
       network::HttpRequestHeadersUpdateParams* headers_update_params) override;
+  void WillProcessResponse(const GURL& response_url,
+                           network::mojom::URLResponseHead* response_head,
+                           bool* defer) override;
 
  private:
   GURL initiator_url_;

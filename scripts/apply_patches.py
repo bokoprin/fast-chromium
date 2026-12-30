@@ -95,6 +95,27 @@ def apply_hooks(chromium_src: pathlib.Path, enable_raptorlake: bool) -> None:
         after=True,
         section='static_library("renderer")',
     )
+    insert_at(
+        "chrome/renderer/BUILD.gn",
+        "  deps = [\n",
+        '    "//components/fast_adblock:renderer_observer",\n',
+        after=True,
+        section='static_library("renderer")',
+    )
+
+    renderer_client = "chrome/renderer/chrome_content_renderer_client"
+    include(
+        renderer_client + ".cc",
+        renderer_client + ".h",
+        "components/fast_adblock/adblock_render_frame_observer.h",
+    )
+    insert_at(
+        renderer_client + ".cc",
+        "  new prerender::NoStatePrefetchRenderFrameObserver(render_frame);\n",
+        "  new fast_adblock::AdblockRenderFrameObserver(render_frame);\n",
+        after=True,
+        section="void ChromeContentRendererClient::RenderFrameCreated(",
+    )
 
     browser = "chrome/browser/chrome_content_browser_client"
     include(browser + ".cc", browser + ".h", throttle)
@@ -106,25 +127,72 @@ def apply_hooks(chromium_src: pathlib.Path, enable_raptorlake: bool) -> None:
         section="ChromeContentBrowserClient::CreateURLLoaderThrottles(",
         last=True,
     )
+    browser_gn_path, browser_gn_text = source("chrome/browser/BUILD.gn")
+    browser_gn_text = browser_gn_text.replace(
+        '    "//components/fast_adblock:cosmetic",\n', ""
+    )
+    edits[browser_gn_path] = browser_gn_text
     insert_at(
         "chrome/browser/BUILD.gn",
         "  deps = [\n",
-        "    " + gn_dep + '    "//components/fast_adblock:cosmetic",\n',
+        "    " + gn_dep,
+        after=True,
+        section='source_set("core")',
+    )
+    insert_at(
+        "chrome/browser/BUILD.gn",
+        "  deps = [\n",
+        '    "//components/fast_adblock:hover_prefetch",\n',
         after=True,
         section='source_set("core")',
     )
 
     observers = "chrome/browser/universal_web_contents_observers"
+    # Remove legacy V8-spawning AdblockCosmeticHelper hook if previously patched.
+    obs_path, obs_text = source(observers + ".cc")
+    obs_text = obs_text.replace(
+        '#include "components/fast_adblock/adblock_cosmetic_helper.h"\n', ""
+    )
+    obs_text = obs_text.replace(
+        "\n  fast_adblock::AdblockCosmeticHelper::CreateForWebContents(web_contents);\n",
+        "",
+    )
+    edits[obs_path] = obs_text
     include(
         observers + ".cc",
         observers + ".h",
-        "components/fast_adblock/adblock_cosmetic_helper.h",
+        "components/fast_adblock/turbo_hover_prefetch.h",
     )
     insert_at(
         observers + ".cc",
         "\n  if (auto* pm_registry",
-        "\n  fast_adblock::AdblockCosmeticHelper::CreateForWebContents(web_contents);\n",
+        "\n  fast_adblock::TurboHoverPrefetch::CreateForWebContents(web_contents);\n",
         section="void AttachUniversalWebContentsObservers(",
+    )
+
+    bwcd = "chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate"
+    include(
+        bwcd + ".cc",
+        bwcd + ".h",
+        "components/fast_adblock/turbo_hover_prefetch.h",
+    )
+    insert_at(
+        bwcd + ".cc",
+        "  std::vector<StatusBubble*> status_bubbles =",
+        "  if (source) {\n"
+        "    if (auto* prefetch =\n"
+        "            fast_adblock::TurboHoverPrefetch::FromWebContents(source)) {\n"
+        "      prefetch->OnHoverUrlChanged(url);\n"
+        "    }\n"
+        "  }\n",
+        section="void BrowserWebContentsDelegate::UpdateTargetURL(",
+    )
+    insert_at(
+        "chrome/browser/ui/browser_web_contents_delegate/BUILD.gn",
+        "    deps = [\n",
+        '      "//components/fast_adblock:hover_prefetch",\n',
+        after=True,
+        section='source_set("browser_web_contents_delegate")',
     )
 
     main = "chrome/app/chrome_main_delegate"
@@ -163,7 +231,7 @@ def apply_hooks(chromium_src: pathlib.Path, enable_raptorlake: bool) -> None:
         '      "//content/public/app",\n',
         "      " + gn_dep,
         section='if (is_win) {\n  shared_library("chrome_dll") {',
-        end_marker="\n    ]",
+        end_marker="\n  }",
     )
 
     insert_at(

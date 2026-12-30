@@ -52,6 +52,7 @@ const PROT_READ: std::os::raw::c_int = 1;
 const MAP_SHARED: std::os::raw::c_int = 1;
 
 #[cfg(windows)]
+#[link(name = "kernel32")]
 extern "system" {
     fn CreateFileMappingW(
         hFile: *mut std::ffi::c_void,

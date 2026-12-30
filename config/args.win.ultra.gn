@@ -1,0 +1,25 @@
+# Windows x64 Ultra-Optimized Release Build (extensions & passwords preserved).
+# Note: Verify deprecated/renamed flags via `gn args out\FastRelease --list`
+# before final production build.
+is_debug = false
+is_official_build = true
+is_component_build = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+use_thin_lto = true
+chrome_pgo_phase = 0
+
+enable_extensions = true
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# Strip unused subsystems at compile time.
+safe_browsing_mode = 0
+enable_nacl = false
+enable_vr = false
+build_with_tflite_lib = false
+enable_reporting = false
+enable_background_mode = false
+enable_hangout_services_extension = false
+enable_widevine = false
