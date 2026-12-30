@@ -9,6 +9,7 @@
 #include "base/environment.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
+#include "base/unguessable_token.h"
 #include "components/fast_adblock/adblock_engine.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
@@ -208,9 +209,9 @@ void TurboHoverPrefetch::TriggerPrefetch() {
         /*num_streams=*/1, target_url,
         network::mojom::CredentialsMode::kInclude,
         net::NetworkAnonymizationKey::CreateSameSite(site),
-        /*network_restrictions_id=*/std::nullopt,
+        /*network_restrictions_id=*/base::UnguessableToken::Null(),
         net::MutableNetworkTrafficAnnotationTag(kHoverPrefetchAnnotation),
-        /*keepalive_config=*/nullptr, mojo::NullRemote());
+        /*keepalive_config=*/std::nullopt, mojo::NullRemote());
   }
 
   // 2. HTML-only lightweight prefetch:
